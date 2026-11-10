@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The navigation surfaces set state_activated from the secure status value,
+     so the same resource gives immediate, persistent on/off feedback. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true" android:drawable="@drawable/ic_nav_fast_ink_on" />
+    <item android:drawable="@drawable/ic_nav_fast_ink_off" />
+</selector>

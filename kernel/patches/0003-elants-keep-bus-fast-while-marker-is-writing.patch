@@ -1,0 +1,102 @@
+diff --git a/drivers/input/touchscreen/elants_spi.c b/drivers/input/touchscreen/elants_spi.c
+--- a/drivers/input/touchscreen/elants_spi.c
++++ b/drivers/input/touchscreen/elants_spi.c
+@@ -896,6 +896,15 @@ static void elants_parse_marker_data(u8 *data, struct marker_packet *marker_data)
+ 	marker_data->vendor_data = (data[28] << 8) + data[27];
+ }
+ 
++static void elants_release_marker_bus(struct elants_data *ts)
++{
++	if (!ts->marker_in_contact)
++		return;
++
++	ts->marker_in_contact = false;
++	release_bus_freq_dbg(&ts->spi->dev, BUS_FREQ_HIGH);
++}
++
+ static void elants_report_marker_event(struct elants_data *ts, uint8_t *data)
+ {
+ 	struct device *dev = &ts->spi->dev;
+@@ -907,6 +916,7 @@ static void elants_report_marker_event(struct elants_data *ts, uint8_t *data)
+ 	unsigned int tilt_y;
+ 	unsigned int tmp;
+ 	uint16_t abs_distance;
++	bool marker_contact;
+ 
+ 	if (!elants_check_checksum(data, PACKET_MARKER_CHECKSUM_FIELD)) {
+ 		dev_warn(dev, "Checksum failed for marker event!\n");
+@@ -914,6 +924,7 @@ static void elants_report_marker_event(struct elants_data *ts, uint8_t *data)
+ 	}
+ 
+ 	elants_parse_marker_data(data, &marker_data);
++	marker_contact = marker_data.tip || marker_data.eraser;
+ 
+ 	trace_marker_event(&marker_data);
+ 
+@@ -928,7 +939,7 @@ static void elants_report_marker_event(struct elants_data *ts, uint8_t *data)
+ 	tilt_x = ts->inverted_tilt ? -tilt_x : tilt_x;
+ 	tilt_y = ts->inverted_tilt ? -tilt_y : tilt_y;
+ 
+-	input_report_key(ts->input_marker, BTN_TOUCH, marker_data.tip || marker_data.eraser);
++	input_report_key(ts->input_marker, BTN_TOUCH, marker_contact);
+ 	input_report_key(ts->input_marker, BTN_TOOL_PEN, marker_data.in_range &&
+ 			 !marker_data.invert);
+ 	input_report_key(ts->input_marker, BTN_STYLUS, marker_data.barrel);
+@@ -959,13 +970,19 @@ static void elants_report_marker_event(struct elants_data *ts, uint8_t *data)
+ 		psy_changed = true;
+ 	}
+ 
+-	if (ts->marker_in_contact != !!marker_data.pressure) {
++	if (ts->marker_in_contact != marker_contact) {
+-		ts->marker_in_contact = !!marker_data.pressure;
+-
+-		if (ts->marker_in_contact) {
+-			/* Get a 1 second busfreq boost (lazy release) */
++		/*
++		 * Marker reports and the display handoff share the memory bus.  A
++		 * request followed immediately by a release only covers stroke onset
++		 * and lets long strokes fall back to the low DDR/NOC rate.  Hold the
++		 * reference for exactly the contact lifetime instead; the transition
++		 * guard keeps the busfreq reference count balanced.
++		 */
++		if (marker_contact) {
++			ts->marker_in_contact = true;
+ 			request_bus_freq_dbg(dev, BUS_FREQ_HIGH);
+-			release_bus_freq_dbg(dev, BUS_FREQ_HIGH);
++		} else {
++			elants_release_marker_bus(ts);
+ 		}
+ 	}
+ 
+@@ -1687,6 +1698,7 @@ static void elants_remove(struct spi_device *spi)
+ 	pm_runtime_dont_use_autosuspend(dev);
+ 
+ 	disable_irq(spi->irq);
++	elants_release_marker_bus(ts);
+ 	elants_power_off(ts);
+ 
+ 	sysfs_remove_group(&dev->kobj, &elants_attr_group);
+@@ -1699,6 +1711,7 @@ static int elants_suspend(struct device *dev)
+ 	int error;
+ 
+ 	disable_irq(ts->spi->irq);
++	elants_release_marker_bus(ts);
+ 
+ 	if (device_may_wakeup(dev)) {
+ 		error = elants_set_idle_mode(ts, true);
+@@ -1735,5 +1748,6 @@ static int elants_freeze(struct device *dev)
+ 	struct elants_data *ts = dev_get_drvdata(dev);
+ 
+ 	disable_irq(ts->spi->irq);
++	elants_release_marker_bus(ts);
+ 	elants_power_off(ts);
+ 
+@@ -1773,6 +1787,8 @@ static int elants_runtime_suspend(struct device *dev)
+ 	struct elants_data *ts = dev_get_drvdata(dev);
+ 	int error;
+ 
++	elants_release_marker_bus(ts);
++
+ 	if (pm_runtime_enabled(dev)) {
+ 		error = elants_set_idle_mode(ts, true);
+ 		if (error)

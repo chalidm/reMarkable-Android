@@ -1,0 +1,177 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index a4d899d..0a3e572 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -1,6 +1,7 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+           package="com.android.settings"
+           coreApp="true"
++          android:versionCode="35"
+           android:sharedUserId="android.uid.system">
+ 
+     <original-package android:name="com.android.settings"/>
+diff --git a/src/com/android/settings/connecteddevice/usb/UsbBackend.java b/src/com/android/settings/connecteddevice/usb/UsbBackend.java
+index 7f3a598..8fdff5b 100644
+--- a/src/com/android/settings/connecteddevice/usb/UsbBackend.java
++++ b/src/com/android/settings/connecteddevice/usb/UsbBackend.java
+@@ -29,6 +29,7 @@ import android.hardware.usb.UsbManager;
+ import android.hardware.usb.UsbPort;
+ import android.hardware.usb.UsbPortStatus;
+ import android.net.TetheringManager;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ 
+@@ -54,6 +55,7 @@ public class UsbBackend {
+     private final boolean mMidiSupported;
+     private final boolean mTetheringSupported;
+     private final boolean mIsAdminUser;
++    private final boolean mHostBrokeredUsb;
+ 
+     private UsbManager mUsbManager;
+ 
+@@ -63,11 +65,17 @@ public class UsbBackend {
+     private UsbPortStatus mPortStatus;
+ 
+     public UsbBackend(Context context) {
+-        this(context, (UserManager) context.getSystemService(Context.USER_SERVICE));
++        this(context, (UserManager) context.getSystemService(Context.USER_SERVICE),
++                SystemProperties.getBoolean("ro.vendor.remarkable.usb_broker", false));
+     }
+ 
+     @VisibleForTesting
+     public UsbBackend(Context context, UserManager userManager) {
++        this(context, userManager, false);
++    }
++
++    @VisibleForTesting
++    UsbBackend(Context context, UserManager userManager, boolean hostBrokeredUsb) {
+         mUsbManager = context.getSystemService(UsbManager.class);
+ 
+         mFileTransferRestricted = isUsbFileTransferRestricted(userManager);
+@@ -79,6 +87,7 @@ public class UsbBackend {
+         mMidiSupported = context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_MIDI);
+         final TetheringManager tm = context.getSystemService(TetheringManager.class);
+         mTetheringSupported = tm.isTetheringSupported();
++        mHostBrokeredUsb = hostBrokeredUsb;
+ 
+         updatePorts();
+     }
+@@ -100,6 +109,13 @@ public class UsbBackend {
+     }
+ 
+     public boolean areFunctionsSupported(long functions) {
++        // The Paper Pro host broker implements MTP without handing Android
++        // ownership of the SSH-carrying gadget. Do not present PTP, MIDI or
++        // tethering choices that its HAL must reject.
++        if (mHostBrokeredUsb && functions != UsbManager.FUNCTION_NONE
++                && functions != UsbManager.FUNCTION_MTP) {
++            return false;
++        }
+         if ((!mMidiSupported && (functions & UsbManager.FUNCTION_MIDI) != 0)
+                 || (!mTetheringSupported && (functions & UsbManager.FUNCTION_RNDIS) != 0)) {
+             return false;
+@@ -109,15 +125,28 @@ public class UsbBackend {
+     }
+ 
+     public int getPowerRole() {
++        // The real Type-C/USB gadget belongs to the host, so Android has no
++        // UsbPort HAL entry.  Present the one fixed role that this brokered
++        // connection actually has instead of disabling the function picker.
++        if (mHostBrokeredUsb) {
++            return POWER_ROLE_SINK;
++        }
+         updatePorts();
+         return mPortStatus == null ? POWER_ROLE_NONE : mPortStatus.getCurrentPowerRole();
+     }
+ 
+     public int getDataRole() {
++        if (mHostBrokeredUsb) {
++            return DATA_ROLE_DEVICE;
++        }
+         updatePorts();
+         return mPortStatus == null ? DATA_ROLE_NONE : mPortStatus.getCurrentDataRole();
+     }
+ 
++    boolean isHostBrokeredUsb() {
++        return mHostBrokeredUsb;
++    }
++
+     public void setPowerRole(int role) {
+         int newDataRole = getDataRole();
+         if (!areAllRolesSupported()) {
+diff --git a/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleController.java b/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleController.java
+index 6d455a6..d6854ae 100644
+--- a/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleController.java
++++ b/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleController.java
+@@ -113,7 +113,10 @@ public class UsbDetailsDataRoleController extends UsbDetailsController
+ 
+     @Override
+     public boolean isAvailable() {
+-        return !Utils.isMonkeyRunning();
++        // The host owns the physical Type-C role; exposing this control would
++        // offer a switch that Android's deliberately absent port HAL cannot
++        // perform.
++        return !mUsbBackend.isHostBrokeredUsb() && !Utils.isMonkeyRunning();
+     }
+ 
+     @Override
+diff --git a/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java b/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java
+index b887bd7..ba0a127 100644
+--- a/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java
++++ b/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java
+@@ -102,7 +102,12 @@ public class UsbDetailsFunctionsController extends UsbDetailsController
+             Log.d(TAG, "refresh() connected : " + connected + ", functions : " + functions
+                     + ", powerRole : " + powerRole + ", dataRole : " + dataRole);
+         }
+-        if (!connected || dataRole != DATA_ROLE_DEVICE) {
++        // The host owns the port and there is intentionally no Android
++        // UsbPort HAL. The synthetic CONFIGURED state plus the broker flag is
++        // authoritative, so keep File transfer/No data selectable even when
++        // Settings cannot obtain a UsbPortStatus object.
++        if (!mUsbBackend.isHostBrokeredUsb()
++                && (!connected || dataRole != DATA_ROLE_DEVICE)) {
+             mProfilesContainer.setEnabled(false);
+         } else {
+             // Functions are only available in device mode
+diff --git a/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleController.java b/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleController.java
+index 13b3076..1549b11 100644
+--- a/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleController.java
++++ b/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleController.java
+@@ -123,7 +123,7 @@ public class UsbDetailsPowerRoleController extends UsbDetailsController
+ 
+     @Override
+     public boolean isAvailable() {
+-        return !Utils.isMonkeyRunning();
++        return !mUsbBackend.isHostBrokeredUsb() && !Utils.isMonkeyRunning();
+     }
+ 
+     @Override
+diff --git a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbBackendTest.java b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbBackendTest.java
+index b3f732f..b3ef794 100644
+--- a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbBackendTest.java
++++ b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbBackendTest.java
+@@ -182,6 +182,23 @@ public class UsbBackendTest {
+         assertThat(usbBackend.areFunctionsSupported(UsbManager.FUNCTION_MTP)).isTrue();
+     }
+ 
++    @Test
++    public void areFunctionsSupported_hostBrokered_onlyMtpAndNoneAreOffered() {
++        when(mUserManager.isAdminUser()).thenReturn(true);
++        when(mTetheringManager.isTetheringSupported()).thenReturn(true);
++
++        final UsbBackend usbBackend = new UsbBackend(mContext, mUserManager, true);
++
++        assertThat(usbBackend.areFunctionsSupported(UsbManager.FUNCTION_MTP)).isTrue();
++        assertThat(usbBackend.areFunctionsSupported(UsbManager.FUNCTION_NONE)).isTrue();
++        assertThat(usbBackend.areFunctionsSupported(UsbManager.FUNCTION_PTP)).isFalse();
++        assertThat(usbBackend.areFunctionsSupported(UsbManager.FUNCTION_MIDI)).isFalse();
++        assertThat(usbBackend.areFunctionsSupported(UsbManager.FUNCTION_RNDIS)).isFalse();
++        assertThat(usbBackend.getDataRole()).isEqualTo(DATA_ROLE_DEVICE);
++        assertThat(usbBackend.getPowerRole()).isEqualTo(POWER_ROLE_SINK);
++        assertThat(usbBackend.isHostBrokeredUsb()).isTrue();
++    }
++
+     @Test
+     public void areFunctionsDisallowedByNonAdminUser_isAdminUser_returnFalse() {
+         when(mUserManager.isAdminUser()).thenReturn(true);

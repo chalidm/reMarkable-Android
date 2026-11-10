@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "created": "2026-08-03",
+  "android": {
+    "version": 13,
+    "manifest_url": "https://android.googlesource.com/platform/manifest",
+    "tag": "android-13.0.0_r82",
+    "redroid_manifest_url": "https://github.com/remote-android/local_manifests.git",
+    "redroid_manifest_branch": "13.0.0",
+    "resolved_manifest_when_synced": "manifests/aosp-redroid-13-pinned.xml"
+  },
+  "binary_assets": [
+    {
+      "path": "toolchains/remarkable-production-image-5.7.119-ferrari-public-x86_64-toolchain.sh",
+      "url": "https://storage.googleapis.com/remarkable-codex-toolchain/3.27.0.97/ferrari/remarkable-production-image-5.7.119-ferrari-public-x86_64-toolchain.sh",
+      "bytes": 482953304,
+      "sha256": "324d77d84dda5ba8fac484107b3c9981daaa28fe5ebed6589172f0cb1bcdd020"
+    },
+    {
+      "path": "toolchains/remarkable-production-image-5.7.119-chiappa-public-x86_64-toolchain.sh",
+      "url": "https://storage.googleapis.com/remarkable-codex-toolchain/3.27.0.97/chiappa/remarkable-production-image-5.7.119-chiappa-public-x86_64-toolchain.sh",
+      "bytes": 485991829,
+      "sha256": "f22794bc6bb6729e648a7404a561e870d537818bd62a2f9950522f0cf15b4130"
+    },
+    {
+      "path": "downloads/linux-imx-rel-5.8-xenu-3.28.0.172-2418a6dae57b.tar.gz",
+      "source": "https://github.com/reMarkable/linux-imx-rm",
+      "bytes": 260051928,
+      "sha256": "3da783c1515a17fa32b362af81346323c2f23cd51c80ad51b89b1b882191a4b3",
+      "revision": "0b33b415dc937ca6a2479d2c45f5af83efe10947",
+      "url": "https://media.githubusercontent.com/media/reMarkable/linux-imx-rm/0b33b415dc937ca6a2479d2c45f5af83efe10947/linux-imx-rel-5.8-xenu-3.28.0.172-2418a6dae57b.tar.gz"
+    },
+    {
+      "path": "downloads/linux-imx-rel-6.0-y-3.29.1.0-eadc2c7b4701.tar.gz",
+      "source": "https://github.com/reMarkable/linux-imx-rm",
+      "bytes": 259772653,
+      "sha256": "0195788788e506fa2b2e7cf32112f6eee14930a8ad4d58be2b9960582c7d62bc",
+      "revision": "4e2d3d6ff9ca2db8f7fecfbcab94d82912d3f3d5",
+      "url": "https://media.githubusercontent.com/media/reMarkable/linux-imx-rm/4e2d3d6ff9ca2db8f7fecfbcab94d82912d3f3d5/linux-imx-rel-6.0-y-3.29.1.0-eadc2c7b4701.tar.gz"
+    },
+    {
+      "path": "downloads/uboot-imx-rel-5.7-wd-3.27.2.1-c153308bb32c.tar.gz",
+      "source": "https://github.com/reMarkable/uboot-imx-rm",
+      "bytes": 48438645,
+      "sha256": "fe09beaa5e6386f82e9fdcb85ed4ec70df78a63891ad6b9673be053350de5446"
+    },
+    {
+      "path": "downloads/git-lfs-linux-amd64-v3.7.1.tar.gz",
+      "url": "https://github.com/git-lfs/git-lfs/releases/download/v3.7.1/git-lfs-linux-amd64-v3.7.1.tar.gz",
+      "bytes": 5524590,
+      "sha256": "1c0b6ee5200ca708c5cebebb18fdeb0e1c98f1af5c1a9cba205a4c0ab5a5ec08"
+    },
+    {
+      "path": "tools/rm_recover",
+      "url": "https://device-recovery.cloud.remarkable.com/host/1.14.1/x86_64-unknown-linux-gnu-public/bin/rm_recover",
+      "bytes": 9862208,
+      "sha256": "2e835990e57737b2c780be7660608cf1eed22a9d87a0014656a2ef0a20b14662"
+    },
+    {
+      "path": "downloads/go-containerregistry_Linux_x86_64-v0.21.8.tar.gz",
+      "url": "https://github.com/google/go-containerregistry/releases/download/v0.21.8/go-containerregistry_Linux_x86_64.tar.gz",
+      "bytes": 16529684,
+      "sha256": "59b59f68ee37aba51f5523d69ec779ee925d9be4e279f9220eca357267f2ee67"
+    },
+    {
+      "path": "downloads/runc.arm64",
+      "url": "https://github.com/opencontainers/runc/releases/download/v1.4.2/runc.arm64",
+      "bytes": 11499552,
+      "sha256": "ea54032310588e115633aa2f4bba8bf9500257f657e1deca88df5778775138db"
+    },
+    {
+      "path": "downloads/runc-v1.4.2.tar.xz",
+      "url": "https://github.com/opencontainers/runc/releases/download/v1.4.2/runc.tar.xz",
+      "bytes": 1759156,
+      "sha256": "cc7b4630a2940cc844f01da81765a3fe6713ceb7f0dbf287f6b20fd89f55d05f"
+    },
+    {
+      "path": "downloads/libseccomp-2.6.0.tar.gz",
+      "url": "https://github.com/opencontainers/runc/releases/download/v1.4.2/libseccomp-2.6.0.tar.gz",
+      "bytes": 685655,
+      "sha256": "83b6085232d1588c379dc9b9cae47bb37407cf262e6e74993c61ba72d2a784dc"
+    },
+    {
+      "path": "downloads/runc-v1.4.2.sha256sum",
+      "url": "https://github.com/opencontainers/runc/releases/download/v1.4.2/runc.sha256sum",
+      "bytes": 1233,
+      "sha256": "df4cdd71677abe9ce903376cbcb2467784ddcf6b8952d8584bb58e5498b9646f"
+    }
+  ],
+  "oci_reference": {
+    "image": "redroid/redroid:13.0.0_64only-240527",
+    "architecture": "arm64",
+    "platform_digest": "sha256:c815ac1b1d5bd0a099b74c3e3e0eeea3b32bed8d7ab1f788c20fb74e35891716",
+    "archive": "images/redroid-13.0.0_64only-240527-arm64.oci.tar",
+    "archive_bytes": 640481280,
+    "archive_sha256": "e161a0931d9f21fc7d4866de0d08001fef45dcecceaf0ff828051664f6a10262"
+  }
+}

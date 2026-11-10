@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Selection inverts the button rather than tinting it, so the state is
+     still obvious in the monochrome waveforms this device often runs in.
+     This is a res/color state list because that is what a themed textColor
+     actually resolves; a plain colour in res/values would not carry state. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true" android:color="@color/paper" />
+    <item android:state_pressed="true" android:color="@color/paper" />
+    <item android:color="@color/ink" />
+</selector>

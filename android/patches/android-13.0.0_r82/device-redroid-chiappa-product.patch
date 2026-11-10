@@ -1,0 +1,70 @@
+diff --git a/AndroidProducts.mk b/AndroidProducts.mk
+index f0337fe..9e7377d 100644
+--- a/AndroidProducts.mk
++++ b/AndroidProducts.mk
+@@ -19,10 +19,13 @@ PRODUCT_MAKEFILES := \
+     $(LOCAL_DIR)/redroid_x86_64_only.mk \
+     $(LOCAL_DIR)/redroid_arm64.mk \
+     $(LOCAL_DIR)/redroid_arm64_only.mk \
++    $(LOCAL_DIR)/redroid_chiappa_arm64_only.mk \
+ 
+ COMMON_LUNCH_CHOICES := \
+     redroid_x86_64-userdebug \
+     redroid_x86_64_only-userdebug \
+     redroid_arm64-userdebug \
++    redroid_arm64_only-user \
+     redroid_arm64_only-userdebug \
+-
++    redroid_chiappa_arm64_only-user \
++    redroid_chiappa_arm64_only-userdebug \
+diff --git a/redroid_chiappa_arm64_only.mk b/redroid_chiappa_arm64_only.mk
+new file mode 100644
+index 0000000..e5d86ba
+--- /dev/null
++++ b/redroid_chiappa_arm64_only.mk
+@@ -0,0 +1,17 @@
++# Copyright (C) 2026 Chalid Raqami
++# SPDX-License-Identifier: Apache-2.0
++
++$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
++$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
++
++$(call inherit-product, $(LOCAL_PATH)/redroid_64only.mk)
++REDROID_DISABLE_OMX := true
++$(call inherit-product, $(LOCAL_PATH)/redroid.mk)
++$(call inherit-product, $(LOCAL_PATH)/redroid_arm64_only/device.mk)
++
++PRODUCT_NAME := redroid_chiappa_arm64_only
++PRODUCT_DEVICE := redroid_chiappa_arm64_only
++PRODUCT_BRAND := redroid
++PRODUCT_MODEL := reMarkable Android
++
++DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay
+diff --git a/redroid_chiappa_arm64_only/BoardConfig.mk b/redroid_chiappa_arm64_only/BoardConfig.mk
+new file mode 100644
+index 0000000..538bcee
+--- /dev/null
++++ b/redroid_chiappa_arm64_only/BoardConfig.mk
+@@ -0,0 +1,22 @@
++# Copyright (C) 2026 Chalid Raqami
++# SPDX-License-Identifier: Apache-2.0
++
++TARGET_ARCH := arm64
++TARGET_ARCH_VARIANT := armv8-2a
++TARGET_CPU_VARIANT := cortex-a55
++TARGET_CPU_ABI := arm64-v8a
++
++include build/make/target/board/BoardConfigGsiCommon.mk
++
++TARGET_USERIMAGES_SPARSE_EXT_DISABLED := true
++
++BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_VENDORIMAGE_PARTITION_RESERVED_SIZE := 16777216
++BOARD_SYSTEMIMAGE_PARTITION_RESERVED_SIZE := 16777216
++
++DEVICE_MANIFEST_FILE += device/redroid/manifest.xml
++
++# The host hands Chiappa's NXP SDIO radio into Android's network namespace.
++WPA_SUPPLICANT_VERSION := VER_2_1_DEVEL
++BOARD_WPA_SUPPLICANT_DRIVER := NL80211
++WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true

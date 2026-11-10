@@ -1,0 +1,62 @@
+[Unit]
+Description=Paper Pro Android/Xochitl session broker
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+# After the container so boot-time reconciliation observes the finished boot
+# transaction instead of racing it (an early reconcile once ran a needless
+# recovery whose broker restart bounced the container and killed the boot
+# acknowledger). Ordering only - this unit must never Require the stack it
+# exists to stop and start.
+After=local-fs.target rm-androidd.service rm-android-container.service
+# The optional XOVI preference lives on encrypted /home, the only writable
+# storage that survives a reboot: the slot root is read-only and /var/lib is
+# an overlay backed by the /var/volatile tmpfs.
+RequiresMountsFor=/home/root/.local/share/remarkable-android
+# Deliberately not bound to the container: this daemon must outlive the whole
+# Android stack to run a stock xochitl session and to bring Android back. It
+# is the only unit allowed to grant /run/rm-session/xochitl-allowed.
+# No StartLimitAction here: the broker exists to converge without ever
+# escalating to a reboot, which would only restart the selected Android slot
+# and end the user's session.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# The power-key replay device for stock sessions (short presses are replayed
+# to xochitl while the broker owns the physical key).
+ExecStartPre=-/sbin/modprobe uinput
+ExecStart=/usr/sbin/rm-android-sessiond --power /dev/input/event0 --runc /usr/bin/runc --container rm-android --usb-control-socket /run/remarkable-android-guest/usb-control.sock
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+# read-only, not yes: a development override may run a replacement daemon
+# from /home through a /run ExecStart drop-in, and ProtectHome=yes would turn
+# that into exec failure 203.
+ProtectHome=read-only
+ReadWritePaths=/run/rm-session /run/remarkable-android /run/remarkable-android-guest
+# Session-owned XOVI injection is a runtime-only drop-in. The broker writes
+# exactly one audited file here and removes it after xochitl has exited.
+ReadWritePaths=/run/systemd/system/xochitl.service.d
+# The broker exposes its packaged return launcher through one exact symlink in
+# AppLoad while xochitl owns the panel. A leading '-' keeps sessiond usable
+# when the owner has no AppLoad tree; every other owner file under /home stays
+# RO.
+ReadWritePaths=-/home/root/xovi/exthome/appload
+# When owner extensions are enabled, the broker adds two exact symlinks to the
+# packaged bridge/QML patch and removes only those same targets after Xochitl
+# exits. The paths are optional because the owner need not install XOVI.
+ReadWritePaths=-/home/root/xovi/extensions.d
+ReadWritePaths=-/home/root/xovi/exthome/qt-resource-rebuilder
+ReadWritePaths=/sys/power/wake_lock /sys/power/wake_unlock
+# Restores bl_power after a stock session: xochitl's sleep powers the
+# frontlight controller down out of band from the brightness value.
+ReadWritePaths=-/sys/class/backlight/rm_frontlight
+# PrivateTmp must stay off: switching to xochitl clears its stale
+# /tmp/epframebuffer.lock in the real /tmp (the takeover.sh idiom); a private
+# /tmp would hide exactly the file this daemon must remove.
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=multi-user.target

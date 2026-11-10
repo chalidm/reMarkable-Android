@@ -1,0 +1,250 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/battery/BatteryMeterViewController.java b/packages/SystemUI/src/com/android/systemui/battery/BatteryMeterViewController.java
+index f4ec33ad..0b500f2d 100644
+--- a/packages/SystemUI/src/com/android/systemui/battery/BatteryMeterViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/battery/BatteryMeterViewController.java
+@@ -75,8 +75,21 @@ public class BatteryMeterViewController extends ViewController<BatteryMeterView>
+ 
+     private final BatteryController.BatteryStateChangeCallback mBatteryStateChangeCallback =
+             new BatteryController.BatteryStateChangeCallback() {
++                private int mLastLevel = -1;
++                private boolean mLastPluggedIn;
++
+                 @Override
+                 public void onBatteryLevelChanged(int level, boolean pluggedIn, boolean charging) {
++                    // BatteryService sends ACTION_BATTERY_CHANGED for voltage,
++                    // temperature and charge-counter changes too. None of those
++                    // changes the compact status-bar drawable, but forwarding
++                    // every broadcast invalidates it and leaves repeated
++                    // partial-update residue on an e-ink panel.
++                    if (level == mLastLevel && pluggedIn == mLastPluggedIn) {
++                        return;
++                    }
++                    mLastLevel = level;
++                    mLastPluggedIn = pluggedIn;
+                     mView.onBatteryLevelChanged(level, pluggedIn);
+                 }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicy.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicy.java
+index de7bf3c0..064b5e33 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicy.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicy.java
+@@ -31,6 +31,7 @@ import com.android.systemui.statusbar.connectivity.MobileDataIndicators;
+ import com.android.systemui.statusbar.connectivity.NetworkController;
+ import com.android.systemui.statusbar.connectivity.SignalCallback;
+ import com.android.systemui.statusbar.connectivity.WifiIndicators;
++import com.android.systemui.statusbar.connectivity.WifiIcons;
+ import com.android.systemui.statusbar.policy.SecurityController;
+ import com.android.systemui.tuner.TunerService;
+ import com.android.systemui.tuner.TunerService.Tunable;
+@@ -191,17 +192,50 @@ public class StatusBarSignalPolicy implements SignalCallback,
+             newState.resId = R.drawable.ic_qs_no_internet_available;
+         } else {
+             newState.visible = visible;
+-            newState.resId = indicators.statusIcon.icon;
++            // RSSI regularly oscillates at a bucket boundary even while the
++            // connection itself is unchanged. On an e-ink panel, replacing
++            // the tiny status-bar glyph for every oscillation performs a real
++            // panel update and repeatedly re-energizes otherwise settled
++            // colour pigment. Keep the first glyph within each connected
++            // visual class; disconnects and validated/no-internet class
++            // changes remain visible immediately. Quick Settings consumes
++            // WifiIndicators independently and retains the live strength.
++            if (visible && mWifiIconState.visible
++                    && isSameConnectedWifiClass(
++                            mWifiIconState.resId, indicators.statusIcon.icon)) {
++                newState.resId = mWifiIconState.resId;
++                newState.contentDescription = mWifiIconState.contentDescription;
++            } else {
++                newState.resId = indicators.statusIcon.icon;
++                newState.contentDescription = indicators.statusIcon.contentDescription;
++            }
+             newState.activityIn = in;
+             newState.activityOut = out;
+-            newState.contentDescription = indicators.statusIcon.contentDescription;
+             MobileIconState first = getFirstMobileState();
+             newState.signalSpacerVisible = first != null && first.typeId != 0;
+         }
+         newState.slot = mSlotWifi;
+         newState.airplaneSpacerVisible = mIsAirplaneMode;
+-        updateWifiIconWithState(newState);
+-        mWifiIconState = newState;
++        if (!Objects.equals(newState, mWifiIconState)) {
++            updateWifiIconWithState(newState);
++            mWifiIconState = newState;
++        }
++    }
++
++    private static boolean isSameConnectedWifiClass(int oldResId, int newResId) {
++        return containsResource(WifiIcons.WIFI_FULL_ICONS, oldResId)
++                        && containsResource(WifiIcons.WIFI_FULL_ICONS, newResId)
++                || containsResource(WifiIcons.WIFI_NO_INTERNET_ICONS, oldResId)
++                        && containsResource(WifiIcons.WIFI_NO_INTERNET_ICONS, newResId);
++    }
++
++    private static boolean containsResource(int[] resources, int resource) {
++        for (int candidate : resources) {
++            if (candidate == resource) {
++                return true;
++            }
++        }
++        return false;
+     }
+ 
+     private void updateShowWifiSignalSpacer(WifiIconState state) {
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/battery/BatteryMeterViewControllerTest.java b/packages/SystemUI/tests/src/com/android/systemui/battery/BatteryMeterViewControllerTest.java
+index 1482f291..57d48f39 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/battery/BatteryMeterViewControllerTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/battery/BatteryMeterViewControllerTest.java
+@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.ArgumentMatchers.anyBoolean;
+ import static org.mockito.ArgumentMatchers.anyInt;
+ import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.times;
+ import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+ 
+@@ -43,6 +44,7 @@ import com.android.systemui.tuner.TunerService;
+ 
+ import org.junit.Before;
+ import org.junit.Test;
++import org.mockito.ArgumentCaptor;
+ import org.mockito.Mock;
+ import org.mockito.MockitoAnnotations;
+ 
+@@ -150,6 +152,26 @@ public class BatteryMeterViewControllerTest extends SysuiTestCase {
+         verify(mBatteryMeterView).setDisplayShieldEnabled(true);
+     }
+ 
++    @Test
++    public void unchangedVisibleBatteryState_viewNotInvalidatedAgain() {
++        initController();
++        mController.onViewAttached();
++        ArgumentCaptor<BatteryController.BatteryStateChangeCallback> callback =
++                ArgumentCaptor.forClass(BatteryController.BatteryStateChangeCallback.class);
++        verify(mBatteryController).addCallback(callback.capture());
++
++        callback.getValue().onBatteryLevelChanged(99, true, true);
++        callback.getValue().onBatteryLevelChanged(99, true, true);
++        callback.getValue().onBatteryLevelChanged(99, true, false);
++
++        verify(mBatteryMeterView, times(1)).onBatteryLevelChanged(99, true);
++
++        callback.getValue().onBatteryLevelChanged(98, true, true);
++        callback.getValue().onBatteryLevelChanged(98, false, false);
++        verify(mBatteryMeterView, times(1)).onBatteryLevelChanged(98, true);
++        verify(mBatteryMeterView, times(1)).onBatteryLevelChanged(98, false);
++    }
++
+     private void initController() {
+         mController = new BatteryMeterViewController(
+                 mBatteryMeterView,
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicyTest.java b/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicyTest.java
+new file mode 100644
+index 00000000..0b84b5b0
+--- /dev/null
++++ b/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/StatusBarSignalPolicyTest.java
+@@ -0,0 +1,104 @@
++/*
++ * Copyright (C) 2026 Chalid Raqami
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.systemui.statusbar.phone;
++
++import static org.junit.Assert.assertEquals;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++
++import android.testing.AndroidTestingRunner;
++import android.testing.TestableLooper;
++
++import androidx.test.filters.SmallTest;
++
++import com.android.systemui.SysuiTestCase;
++import com.android.systemui.statusbar.connectivity.IconState;
++import com.android.systemui.statusbar.connectivity.NetworkController;
++import com.android.systemui.statusbar.connectivity.WifiIndicators;
++import com.android.systemui.statusbar.phone.StatusBarSignalPolicy.WifiIconState;
++import com.android.systemui.statusbar.policy.SecurityController;
++import com.android.systemui.tuner.TunerService;
++import com.android.systemui.util.CarrierConfigTracker;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.mockito.ArgumentCaptor;
++
++@SmallTest
++@RunWith(AndroidTestingRunner.class)
++@TestableLooper.RunWithLooper
++public class StatusBarSignalPolicyTest extends SysuiTestCase {
++    private StatusBarIconController mIconController;
++    private StatusBarSignalPolicy mPolicy;
++    private String mWifiSlot;
++
++    @Before
++    public void setUp() {
++        mIconController = mock(StatusBarIconController.class);
++        mPolicy = new StatusBarSignalPolicy(
++                mContext,
++                mIconController,
++                mock(CarrierConfigTracker.class),
++                mock(NetworkController.class),
++                mock(SecurityController.class),
++                mock(TunerService.class));
++        mWifiSlot = mContext.getString(com.android.internal.R.string.status_bar_wifi);
++    }
++
++    @Test
++    public void connectedSignalBucketChanges_doNotReplaceCollapsedBarGlyph() {
++        mPolicy.setWifiIndicators(indicators(
++                com.android.internal.R.drawable.ic_wifi_signal_3, "three bars"));
++        mPolicy.setWifiIndicators(indicators(
++                com.android.internal.R.drawable.ic_wifi_signal_4, "four bars"));
++
++        ArgumentCaptor<WifiIconState> state = ArgumentCaptor.forClass(WifiIconState.class);
++        verify(mIconController, times(1)).setWifiIcon(eq(mWifiSlot), state.capture());
++        assertEquals(com.android.internal.R.drawable.ic_wifi_signal_3,
++                state.getValue().resId);
++        assertEquals("three bars", state.getValue().contentDescription);
++    }
++
++    @Test
++    public void internetClassChange_replacesCollapsedBarGlyph() {
++        mPolicy.setWifiIndicators(indicators(
++                com.android.internal.R.drawable.ic_wifi_signal_3, "connected"));
++        mPolicy.setWifiIndicators(indicators(
++                com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_4,
++                "no internet"));
++
++        ArgumentCaptor<WifiIconState> state = ArgumentCaptor.forClass(WifiIconState.class);
++        verify(mIconController, times(2)).setWifiIcon(eq(mWifiSlot), state.capture());
++        assertEquals(com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_4,
++                state.getAllValues().get(1).resId);
++    }
++
++    private static WifiIndicators indicators(int statusIcon, String description) {
++        return new WifiIndicators(
++                true,
++                new IconState(true, statusIcon, description),
++                null,
++                false,
++                false,
++                null,
++                false,
++                null);
++    }
++}

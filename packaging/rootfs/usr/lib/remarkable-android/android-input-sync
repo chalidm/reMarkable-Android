@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+# Publishes Bluetooth HID input devices into the Android container.
+#
+# A paired keyboard or mouse reaches the kernel through uhid, which creates an
+# ordinary input device in the host's /dev/input. Input devices are not
+# namespaced, so that node exists only on the host, while the container's /dev
+# is a tmpfs of its own - Android never sees it and the keys go nowhere.
+#
+# Bind-mounting the host's /dev/input into the container is emphatically not
+# the answer: that mount is shared, so Android's own management of /dev
+# propagates back out and empties the host's /dev/input, which breaks the
+# marker and touch symlinks that live there and takes the pen and touchscreen
+# down with it. Creating the device node directly inside the container's tmpfs
+# keeps the two namespaces independent, and Android's input reader watches that
+# directory, so a keyboard becomes usable the moment the node appears.
+#
+# Only uhid-backed devices are published. The panel's own marker and touch
+# nodes are bind-mounted individually and must not be touched.
+set -u
+
+CONTAINER=rm-android
+RUNC=/usr/bin/runc
+# AID_INPUT: the group Android's input reader carries.
+ANDROID_INPUT_GID=1004
+
+guest_has() {
+    $RUNC exec "$CONTAINER" /system/bin/ls "$1" >/dev/null 2>&1
+}
+
+publish() {
+    node_name="$1"
+    sys="/sys/class/input/$node_name"
+    [ -r "$sys/dev" ] || return 0
+    major="$(cut -d: -f1 "$sys/dev")"
+    minor="$(cut -d: -f2 "$sys/dev")"
+    chown "root:$ANDROID_INPUT_GID" "/dev/input/$node_name" 2>/dev/null
+    chmod 0660 "/dev/input/$node_name" 2>/dev/null
+    # Android's input reader watches this directory for IN_CREATE and opens
+    # whatever appears the instant it appears - which, for a freshly created
+    # node, is while it is still root-only, so the open fails and is never
+    # retried. The node is therefore built out of sight, given its final
+    # ownership, and then hard-linked into place: the link is an IN_CREATE, so
+    # the reader is notified, and it resolves to an inode whose permissions
+    # were already correct. A rename would not do, because IN_MOVED_TO is not
+    # in the mask the reader watches.
+    staging="/dev/.input-staging-$node_name"
+    $RUNC exec "$CONTAINER" /system/bin/rm -f "$staging" 2>/dev/null
+    $RUNC exec "$CONTAINER" /system/bin/mknod \
+        "$staging" c "$major" "$minor" 2>/dev/null || return 0
+    $RUNC exec "$CONTAINER" /system/bin/chown "0:$ANDROID_INPUT_GID" \
+        "$staging" 2>/dev/null
+    $RUNC exec "$CONTAINER" /system/bin/chmod 660 "$staging" 2>/dev/null
+    $RUNC exec "$CONTAINER" /system/bin/ln "$staging" "/dev/input/$node_name" 2>/dev/null || {
+        $RUNC exec "$CONTAINER" /system/bin/rm -f "$staging" 2>/dev/null
+        return 0
+    }
+    $RUNC exec "$CONTAINER" /system/bin/rm -f "$staging" 2>/dev/null
+    echo "input bridge: published $node_name ($(cat "$sys/device/name" 2>/dev/null))"
+}
+
+while :; do
+    if guest_has /dev/input; then
+        for sys in /sys/class/input/event*; do
+            [ -e "$sys" ] || continue
+            name="$(basename "$sys")"
+            case "$(readlink -f "$sys")" in
+                *uhid*) ;;
+                *) continue ;;
+            esac
+            guest_has "/dev/input/$name" && continue
+            publish "$name"
+        done
+        # Retire nodes whose controller-side device has gone away. The
+        # bind-mounted marker and touch nodes cannot be removed while mounted,
+        # so a failure here is expected and ignored.
+        for guest in $($RUNC exec "$CONTAINER" /system/bin/ls /dev/input 2>/dev/null); do
+            case "$guest" in
+                event*) ;;
+                *) continue ;;
+            esac
+            [ -e "/sys/class/input/$guest" ] && continue
+            $RUNC exec "$CONTAINER" /system/bin/rm -f "/dev/input/$guest" 2>/dev/null &&
+                echo "input bridge: retired $guest"
+        done
+    fi
+    sleep 2
+done

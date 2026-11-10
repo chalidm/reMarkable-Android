@@ -1,0 +1,576 @@
+diff --git a/packages/SystemUI/AndroidManifest.xml b/packages/SystemUI/AndroidManifest.xml
+index 59be7a89..73ecf14d 100644
+--- a/packages/SystemUI/AndroidManifest.xml
++++ b/packages/SystemUI/AndroidManifest.xml
+@@ -19,6 +19,7 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+         xmlns:androidprv="http://schemas.android.com/apk/prv/res/android"
+         package="com.android.systemui"
++        android:versionCode="50"
+         android:sharedUserId="android.uid.systemui"
+         xmlns:tools="http://schemas.android.com/tools"
+         coreApp="true">
+diff --git a/packages/SystemUI/res/values/config.xml b/packages/SystemUI/res/values/config.xml
+index f545dae0..fc9e5027 100644
+--- a/packages/SystemUI/res/values/config.xml
++++ b/packages/SystemUI/res/values/config.xml
+@@ -562,6 +562,11 @@
+     <!-- Whether to use the split 2-column notification shade -->
+     <bool name="config_use_split_notification_shade">false</bool>
+ 
++    <!-- Whether the unlocked notification shade and quick settings should remain at their
++         endpoints while a drag is in progress, then switch directly to the chosen endpoint.
++         This is useful on displays where intermediate animation frames are expensive. -->
++    <bool name="config_enableBinaryNotificationShade">false</bool>
++
+     <!-- Whether we use large screen shade header which takes only one row compared to QS header -->
+     <bool name="config_use_large_screen_shade_header">false</bool>
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+index 7388c27e..d47927c2 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+@@ -55,6 +55,7 @@ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+ import android.app.StatusBarManager;
+ import android.content.ContentResolver;
++import android.content.Intent;
+ import android.content.res.Resources;
+ import android.database.ContentObserver;
+ import android.graphics.Color;
+@@ -68,6 +69,7 @@ import android.os.Handler;
+ import android.os.PowerManager;
+ import android.os.Process;
+ import android.os.Trace;
++import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.os.VibrationEffect;
+ import android.provider.Settings;
+@@ -292,6 +294,12 @@ public final class NotificationPanelViewController implements Dumpable {
+     private static final String COUNTER_PANEL_OPEN = "panel_open";
+     public static final String COUNTER_PANEL_OPEN_QS = "panel_open_qs";
+     private static final String COUNTER_PANEL_OPEN_PEEK = "panel_open_peek";
++    private static final String EINK_CENTER_PACKAGE = "com.remarkable.eink.center";
++    private static final String EINK_CENTER_RECEIVER =
++            "com.remarkable.eink.center.NavButtonReceiver";
++    private static final String EINK_FULL_REFRESH_ACTION =
++            "com.remarkable.eink.center.action.FULL_REFRESH";
++    private static final String EINK_SETTLED_REFRESH_EXTRA = "settled";
+     private static final Rect M_DUMMY_DIRTY_RECT = new Rect(0, 0, 1, 1);
+     private static final Rect EMPTY_RECT = new Rect();
+     /**
+@@ -364,6 +372,10 @@ public final class NotificationPanelViewController implements Dumpable {
+ 
+     private long mDownTime;
+     private boolean mTouchSlopExceededBeforeDown;
++    private boolean mBinaryShadeGestureCommitted;
++    private boolean mPendingBinaryShadeExpanded;
++    private int mBinaryShadeEndpointGeneration;
++    private final Runnable mBinaryShadeRefreshRunnable = this::sendBinaryShadeFullRefresh;
+     private boolean mIsLaunchAnimationRunning;
+     private float mOverExpansion;
+     private CentralSurfaces mCentralSurfaces;
+@@ -1828,6 +1840,10 @@ public final class NotificationPanelViewController implements Dumpable {
+ 
+     /** Collapses the panel. */
+     public void collapsePanel(boolean animate, boolean delayed, float speedUpFactor) {
++        if (isBinaryShadeEnabled()) {
++            animate = false;
++            delayed = false;
++        }
+         boolean waiting = false;
+         if (animate && !isFullyCollapsed()) {
+             collapse(delayed, speedUpFactor);
+@@ -1953,6 +1969,18 @@ public final class NotificationPanelViewController implements Dumpable {
+             return;
+         }
+         mIsFlinging = true;
++        if (isBinaryShadeEnabled()) {
++            // E-ink must never be fed intermediate panel positions. Retain the stock gesture
++            // decision and lifecycle notifications, but commit its chosen endpoint in one frame.
++            if (expand) {
++                maybeVibrateOnOpening(true /* openingWithTouch */);
++            } else {
++                mHasVibratedOnOpen = false;
++            }
++            setExpandedHeight(target);
++            onFlingEnd(false /* cancelled */);
++            return;
++        }
+         // we want to perform an overshoot animation when flinging open
+         final boolean addOverscroll =
+                 expand
+@@ -2064,6 +2092,7 @@ public final class NotificationPanelViewController implements Dumpable {
+ 
+     private void initDownStates(MotionEvent event) {
+         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
++            mBinaryShadeGestureCommitted = false;
+             mDozingOnDown = mDozing;
+             mDownX = event.getX();
+             mDownY = event.getY();
+@@ -2571,6 +2600,9 @@ public final class NotificationPanelViewController implements Dumpable {
+     }
+ 
+     public void expand(boolean animate) {
++        if (isBinaryShadeEnabled()) {
++            animate = false;
++        }
+         if (isFullyCollapsed() || isCollapsing()) {
+             mInstantExpanding = true;
+             mAnimateAfterExpanding = animate;
+@@ -3579,6 +3611,15 @@ public final class NotificationPanelViewController implements Dumpable {
+                     // gesture started
+                     expand = !mPanelClosedOnDown;
+                 }
++            } else if (isBinaryShadeEnabled()) {
++                // The panel stayed at its original endpoint throughout this gesture. Decide from
++                // direction and distance rather than its deliberately unchanged expansion value.
++                // Closing takes the deliberate-swipe distance, not slop: contact-onset jitter
++                // regularly ends a touch a little above where it began.
++                final float deltaY = y - mInitialExpandY;
++                expand = mPanelClosedOnDown
++                        ? deltaY > getTouchSlop(event)
++                        : deltaY >= -getBinaryShadeCollapseDistance();
+             } else {
+                 expand = flingExpands(vel, vectorVel, x, y);
+             }
+@@ -3729,6 +3770,8 @@ public final class NotificationPanelViewController implements Dumpable {
+     private void setExpandedHeightInternal(float h) {
+         mShadeHeightLogger.logSetExpandedHeightInternal(h, mSystemClock.currentTimeMillis());
+ 
++        final float previousExpandedFraction = mExpandedFraction;
++
+         if (isNaN(h)) {
+             Log.wtf(TAG, "ExpandedHeight set to NaN");
+         }
+@@ -3763,6 +3806,14 @@ public final class NotificationPanelViewController implements Dumpable {
+             onHeightUpdated(mExpandedHeight);
+             updatePanelExpansionAndVisibility();
+         });
++
++        if (isBinaryShadeEnabled()) {
++            final boolean reachedOpen = previousExpandedFraction < 1f && mExpandedFraction >= 1f;
++            final boolean reachedClosed = previousExpandedFraction > 0f && mExpandedFraction <= 0f;
++            if (reachedOpen || reachedClosed) {
++                commitBinaryShadeEndpointFrame(reachedOpen);
++            }
++        }
+     }
+ 
+     /**
+@@ -3799,6 +3850,73 @@ public final class NotificationPanelViewController implements Dumpable {
+         return mExpandedFraction;
+     }
+ 
++    /** True only for the ordinary unlocked shade. Keyguard drag state also controls authentication
++     *  and must retain the stock continuous transition. */
++    boolean isBinaryShadeEnabled() {
++        return mResources.getBoolean(R.bool.config_enableBinaryNotificationShade)
++                && mStatusBarStateController.getState() == StatusBarState.SHADE;
++    }
++
++    /**
++     * Minimum upward travel that closes the open binary shade. Touch slop is the wrong
++     * threshold for closing: fingers and pens overshoot slop upwards at contact onset, and
++     * because e-ink reveals a freshly opened shade only after a few hundred milliseconds,
++     * a slop-sized trigger let the user's next touch close the shade before they had ever
++     * seen it open. Opening keeps the slop threshold: it additionally requires a fully
++     * collapsed panel and a gesture that began on the status bar, which stray contact
++     * cannot fake, and the low threshold is what makes the shade feel instant.
++     */
++    float getBinaryShadeCollapseDistance() {
++        return mTouchSlop * 6f;
++    }
++
++    /**
++     * Binary shade transitions do not have an animator to schedule traversal frames. Explicitly
++     * commit the endpoint, then ask E-Ink Center for one host-quiescence-gated full refresh. The
++     * host sees every frame (including late QS/tile/scrim work), so it is the only layer that can
++     * identify the real endpoint without a timing guess. A generation and endpoint check debounce
++     * quick open/close reversals, so a stale refresh can never flash the previous state.
++     */
++    @VisibleForTesting
++    void commitBinaryShadeEndpointFrame(boolean expanded) {
++        if (!isBinaryShadeEnabled()) {
++            return;
++        }
++        mPendingBinaryShadeExpanded = expanded;
++        final int generation = ++mBinaryShadeEndpointGeneration;
++        mView.removeCallbacks(mBinaryShadeRefreshRunnable);
++        mView.requestLayout();
++        mView.postInvalidateOnAnimation();
++        mView.postOnAnimation(() -> {
++            if (generation != mBinaryShadeEndpointGeneration) {
++                return;
++            }
++            // The layout requested above runs in this vsync. A second full invalidation guarantees
++            // the terminal contents become producer damage even when the endpoint was set after
++            // the previous traversal had already been scheduled. Send after that traversal; the
++            // host then extends the wait for every later frame it actually observes.
++            mView.postInvalidateOnAnimation();
++            mView.postOnAnimation(() -> {
++                if (generation == mBinaryShadeEndpointGeneration) {
++                    mBinaryShadeRefreshRunnable.run();
++                }
++            });
++        });
++    }
++
++    private void sendBinaryShadeFullRefresh() {
++        if (!isBinaryShadeEnabled()
++                || (mPendingBinaryShadeExpanded && !isFullyExpanded())
++                || (!mPendingBinaryShadeExpanded && !isFullyCollapsed())) {
++            return;
++        }
++        final Intent intent = new Intent(EINK_FULL_REFRESH_ACTION);
++        intent.setClassName(EINK_CENTER_PACKAGE, EINK_CENTER_RECEIVER);
++        intent.putExtra(EINK_SETTLED_REFRESH_EXTRA, true);
++        intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++        mView.getContext().sendBroadcastAsUser(intent, UserHandle.CURRENT);
++    }
++
+     /**
+      * This method should not be used anymore, you should probably use {@link #isShadeFullyOpen()}
+      * instead. It was overused as indicating if shade is open or we're on keyguard/AOD.
+@@ -4758,8 +4876,18 @@ public final class NotificationPanelViewController implements Dumpable {
+                         if ((h < -touchSlop
+                                 || ((openShadeWithoutHun || mAnimatingOnDown) && hAbs > touchSlop))
+                                 && hAbs > Math.abs(x - mInitialExpandX)) {
++                            final float binaryGestureStartX = mInitialExpandX;
++                            final float binaryGestureStartY = mInitialExpandY;
+                             cancelHeightAnimator();
+                             startExpandMotion(x, y, true /* startTracking */, mExpandedHeight);
++                            if (isBinaryShadeEnabled()) {
++                                // startExpandMotion normally rebases a continuous drag at the
++                                // interception point. Binary mode never draws that partial drag,
++                                // so rebasing incorrectly demands a second touch-slop crossing and
++                                // makes short, valid pulls appear to do nothing.
++                                mInitialExpandX = binaryGestureStartX;
++                                mInitialExpandY = binaryGestureStartY;
++                            }
+                             mShadeLog.v("NotificationPanelViewController MotionEvent"
+                                     + " intercepted: startExpandMotion");
+                             return true;
+@@ -4993,6 +5121,26 @@ public final class NotificationPanelViewController implements Dumpable {
+                             onTrackingStarted();
+                         }
+                     }
++                    if (isBinaryShadeEnabled() && !mBinaryShadeGestureCommitted
++                            && mTouchSlopExceeded) {
++                        final float touchSlop = getTouchSlop(event);
++                        final boolean expandNow = mPanelClosedOnDown && h > touchSlop;
++                        final boolean collapseNow = !mPanelClosedOnDown
++                                && h < -getBinaryShadeCollapseDistance()
++                                && -h > Math.abs(x - mInitialExpandX);
++                        if (expandNow || collapseNow) {
++                            mBinaryShadeGestureCommitted = true;
++                            mAmbientState.setSwipingUp(collapseNow);
++                            fling(0f, expandNow, false /* expandBecauseOfFalsing */);
++                            mUpdateFlingOnLayout = expandNow && mPanelClosedOnDown
++                                    && !mHasLayoutedSinceDown;
++                            if (mUpdateFlingOnLayout) {
++                                mUpdateFlingVelocity = 0f;
++                            }
++                            onTrackingStopped(expandNow);
++                            return true;
++                        }
++                    }
+                     float newHeight = Math.max(0, h + mInitialOffsetOnTouch);
+                     newHeight = Math.max(newHeight, mMinExpandHeight);
+                     if (-h >= getFalsingThreshold()) {
+@@ -5007,13 +5155,20 @@ public final class NotificationPanelViewController implements Dumpable {
+                         // wrongly enables stack height updates at the start of lockscreen swipe-up
+                         mAmbientState.setSwipingUp(h <= 0);
+                         mShadeHeightLogger.logFunctionCall("ACTION_MOVE");
+-                        setExpandedHeightInternal(newHeight);
++                        if (!isBinaryShadeEnabled()) {
++                            setExpandedHeightInternal(newHeight);
++                        }
+                     }
+                     break;
+ 
+                 case MotionEvent.ACTION_UP:
+                 case MotionEvent.ACTION_CANCEL:
+                     mShadeLog.logMotionEvent(event, "onTouch: up/cancel action");
++                    if (mBinaryShadeGestureCommitted) {
++                        mBinaryShadeGestureCommitted = false;
++                        mVelocityTracker.clear();
++                        return true;
++                    }
+                     addMovement(event);
+                     endMotionEvent(event, x, y, false /* forceCancel */);
+                     // mHeightAnimator is null, there is no remaining frame, ends instrumenting.
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsController.java b/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsController.java
+index 69ef15d6..21f9e539 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsController.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsController.java
+@@ -221,6 +221,7 @@ public class QuickSettingsController {
+     private boolean mTwoFingerExpandPossible;
+     /** Whether the ongoing gesture might both trigger the expansion in both the view and QS. */
+     private boolean mConflictingExpansionGesture;
++    private boolean mBinaryShadeGestureCommitted;
+     /**
+      * If we are in a panel collapsing motion, we reset scrollY of our scroll view but still
+      * need to take this into account in our panel height calculation.
+@@ -1610,6 +1611,7 @@ public class QuickSettingsController {
+         switch (event.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
+                 mShadeLog.logMotionEvent(event, "onQsTouch: down action, QS tracking enabled");
++                mBinaryShadeGestureCommitted = false;
+                 mTracking = true;
+                 traceQsJank(true, false);
+                 mInitialTouchY = y;
+@@ -1636,7 +1638,24 @@ public class QuickSettingsController {
+ 
+             case MotionEvent.ACTION_MOVE:
+                 mShadeLog.logMotionEvent(event, "onQsTouch: move action, setting QS expansion");
+-                setExpansionHeight(h + mInitialHeightOnTouch);
++                if (mPanelViewControllerLazy.get().isBinaryShadeEnabled()
++                        && !mBinaryShadeGestureCommitted && Math.abs(h) > mTouchSlop) {
++                    final boolean initiallyExpanded =
++                            mInitialHeightOnTouch > getMinExpansionHeight();
++                    final boolean expandNow = !initiallyExpanded && h > mTouchSlop;
++                    // Collapsing mirrors the panel's deliberate-swipe distance so contact
++                    // jitter cannot slam Quick Settings shut in a single frame.
++                    final boolean collapseNow = initiallyExpanded && h
++                            < -mPanelViewControllerLazy.get().getBinaryShadeCollapseDistance();
++                    if (expandNow || collapseNow) {
++                        mBinaryShadeGestureCommitted = true;
++                        mTracking = false;
++                        flingQs(0f, expandNow ? FLING_EXPAND : FLING_COLLAPSE);
++                        return;
++                    }
++                } else if (!mPanelViewControllerLazy.get().isBinaryShadeEnabled()) {
++                    setExpansionHeight(h + mInitialHeightOnTouch);
++                }
+                 // TODO (b/265193930): remove dependency on NPVC
+                 if (h >= mPanelViewControllerLazy.get().getFalsingThreshold()) {
+                     mTouchAboveFalsingThreshold = true;
+@@ -1650,6 +1669,14 @@ public class QuickSettingsController {
+                         "onQsTouch: up/cancel action, QS tracking disabled");
+                 mTracking = false;
+                 mTrackingPointer = -1;
++                if (mBinaryShadeGestureCommitted) {
++                    mBinaryShadeGestureCommitted = false;
++                    if (mQsVelocityTracker != null) {
++                        mQsVelocityTracker.recycle();
++                        mQsVelocityTracker = null;
++                    }
++                    break;
++                }
+                 trackMovement(event);
+                 float fraction = computeExpansionFraction();
+                 if (fraction != 0f || y >= mInitialTouchY) {
+@@ -1679,6 +1706,7 @@ public class QuickSettingsController {
+ 
+         switch (event.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
++                mBinaryShadeGestureCommitted = false;
+                 mInitialTouchY = y;
+                 mInitialTouchX = x;
+                 initVelocityTracker();
+@@ -1727,7 +1755,9 @@ public class QuickSettingsController {
+                     // Already tracking because onOverscrolled was called. We need to update here
+                     // so we don't stop for a frame until the next touch event gets handled in
+                     // onTouchEvent.
+-                    setExpansionHeight(h + mInitialHeightOnTouch);
++                    if (!mPanelViewControllerLazy.get().isBinaryShadeEnabled()) {
++                        setExpansionHeight(h + mInitialHeightOnTouch);
++                    }
+                     trackMovement(event);
+                     return true;
+                 } else {
+@@ -1841,6 +1871,29 @@ public class QuickSettingsController {
+         // If we move in the opposite direction, reset velocity and use a different duration.
+         boolean oppositeDirection = false;
+         boolean expanding = type == FLING_EXPAND;
++        final NotificationPanelViewController panelController = mPanelViewControllerLazy.get();
++        if (panelController.isBinaryShadeEnabled()) {
++            // Mirror the panel's binary transition: keep the normal QS state callbacks, but never
++            // publish intermediate expansion fractions to SurfaceFlinger.
++            mAnimatorExpand = expanding;
++            mAnimating = true;
++            panelController.notifyExpandingStarted();
++            setExpansionHeight(target);
++            mAnimatingHiddenFromCollapsed = false;
++            mAnimating = false;
++            panelController.notifyExpandingFinished();
++            // QS has asynchronous tile/layout work of its own. Re-arm the same
++            // settled endpoint refresh even when the outer shade never moved.
++            panelController.commitBinaryShadeEndpointFrame(
++                    !panelController.isFullyCollapsed());
++            mNotificationStackScrollLayoutController.resetCheckSnoozeLeavebehind();
++            mExpansionAnimator = null;
++            if (onFinishRunnable != null) {
++                onFinishRunnable.run();
++            }
++            traceQsJank(false, false /* cancelled */);
++            return;
++        }
+         if (vel > 0 && !expanding || vel < 0 && expanding) {
+             vel = 0;
+             oppositeDirection = true;
+@@ -1900,7 +1953,18 @@ public class QuickSettingsController {
+     private void flingQsWithCurrentVelocity(float y, boolean isCancelMotionEvent) {
+         float vel = getCurrentVelocity();
+         // TODO (b/265193930): remove dependency on NPVC
+-        boolean expandsQs = mPanelViewControllerLazy.get().flingExpandsQs(vel);
++        final boolean binaryShade = mPanelViewControllerLazy.get().isBinaryShadeEnabled();
++        final float deltaY = y - mInitialTouchY;
++        // Binary gestures are decisive only past their commit thresholds: slop downwards to
++        // expand, the deliberate-swipe distance upwards to collapse. Anything shorter keeps
++        // the stock position-based decision, so a jittery tap leaves QS where it is.
++        final boolean binaryDecisive = binaryShade
++                && (deltaY > mTouchSlop
++                        || deltaY < -mPanelViewControllerLazy.get()
++                                .getBinaryShadeCollapseDistance());
++        boolean expandsQs = binaryDecisive
++                ? deltaY > 0
++                : mPanelViewControllerLazy.get().flingExpandsQs(vel);
+         if (expandsQs) {
+             if (mFalsingManager.isUnlockingDisabled() || isQsFalseTouch()) {
+                 expandsQs = false;
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java b/packages/SystemUI/tests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java
+index be0d933e..b8eaf025 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java
+@@ -48,6 +48,7 @@ import android.testing.AndroidTestingRunner;
+ import android.testing.TestableLooper;
+ import android.view.MotionEvent;
+ import android.view.View;
++import android.view.ViewConfiguration;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ 
+ import androidx.constraintlayout.widget.ConstraintSet;
+@@ -237,6 +238,86 @@ public class NotificationPanelViewControllerTest extends NotificationPanelViewCo
+         assertThat((int) mNotificationPanelViewController.getExpandedHeight()).isEqualTo(200);
+     }
+ 
++    @Test
++    public void binaryShade_dragCommitsFullyOpenEndpointAtThreshold() {
++        when(mResources.getBoolean(R.bool.config_enableBinaryNotificationShade)).thenReturn(true);
++        mStatusBarStateController.setState(SHADE);
++        final int target = mNotificationPanelViewController.getMaxPanelTransitionDistance();
++
++        onTouchEvent(MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 0f, 0f, 0));
++        onTouchEvent(MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_MOVE, 0f, 200f, 0));
++
++        assertThat(mNotificationPanelViewController.getExpandedHeight()).isEqualTo((float) target);
++        assertThat(mNotificationPanelViewController.isTracking()).isFalse();
++    }
++
++    @Test
++    public void binaryShade_interceptKeepsOriginalGestureDistance() {
++        when(mResources.getBoolean(R.bool.config_enableBinaryNotificationShade)).thenReturn(true);
++        mStatusBarStateController.setState(SHADE);
++        final int target = mNotificationPanelViewController.getMaxPanelTransitionDistance();
++        final MotionEvent down = MotionEvent.obtain(
++                0L, 0L, MotionEvent.ACTION_DOWN, 0f, 0f, 0);
++        final MotionEvent move = MotionEvent.obtain(
++                0L, 10L, MotionEvent.ACTION_MOVE, 0f, 200f, 0);
++
++        assertThat(mTouchHandler.onInterceptTouchEvent(down)).isFalse();
++        assertThat(mTouchHandler.onInterceptTouchEvent(move)).isTrue();
++        onTouchEvent(move);
++
++        assertThat(mNotificationPanelViewController.getExpandedHeight()).isEqualTo((float) target);
++        assertThat(mNotificationPanelViewController.isTracking()).isFalse();
++        down.recycle();
++        move.recycle();
++    }
++
++    @Test
++    public void binaryShade_flingCommitsEndpointWithoutAnimator() {
++        when(mResources.getBoolean(R.bool.config_enableBinaryNotificationShade)).thenReturn(true);
++        mStatusBarStateController.setState(SHADE);
++        final int target = mNotificationPanelViewController.getMaxPanelTransitionDistance();
++        clearInvocations(mView);
++
++        mNotificationPanelViewController.flingToHeight(
++                0f, true /* expand */, target, 1f, false /* expandBecauseOfFalsing */);
++
++        assertThat(mNotificationPanelViewController.getExpandedHeight()).isEqualTo((float) target);
++        assertThat(mNotificationPanelViewController.isFlinging()).isFalse();
++        verify(mView).requestLayout();
++        verify(mView).postInvalidateOnAnimation();
++        verify(mView).postOnAnimation(any(Runnable.class));
++    }
++
++    @Test
++    public void binaryShade_smallUpwardDragKeepsOpenShade() {
++        when(mResources.getBoolean(R.bool.config_enableBinaryNotificationShade)).thenReturn(true);
++        mStatusBarStateController.setState(SHADE);
++        final int target = mNotificationPanelViewController.getMaxPanelTransitionDistance();
++        mNotificationPanelViewController.setExpandedHeight(target);
++        // Twice the slop: real contact-onset jitter, well short of a deliberate swipe.
++        final float jitter = ViewConfiguration.get(mContext).getScaledTouchSlop() * 2f;
++
++        onTouchEvent(MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 0f, 600f, 0));
++        onTouchEvent(MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_MOVE, 0f, 600f - jitter, 0));
++        onTouchEvent(MotionEvent.obtain(0L, 20L, MotionEvent.ACTION_UP, 0f, 600f - jitter, 0));
++
++        assertThat(mNotificationPanelViewController.getExpandedHeight()).isEqualTo((float) target);
++    }
++
++    @Test
++    public void binaryShade_deliberateUpwardSwipeCollapsesOpenShade() {
++        when(mResources.getBoolean(R.bool.config_enableBinaryNotificationShade)).thenReturn(true);
++        mStatusBarStateController.setState(SHADE);
++        final int target = mNotificationPanelViewController.getMaxPanelTransitionDistance();
++        mNotificationPanelViewController.setExpandedHeight(target);
++
++        onTouchEvent(MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 0f, 900f, 0));
++        onTouchEvent(MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_MOVE, 0f, 300f, 0));
++
++        assertThat(mNotificationPanelViewController.getExpandedHeight()).isEqualTo(0f);
++        assertThat(mNotificationPanelViewController.isTracking()).isFalse();
++    }
++
+     @Test
+     public void testOnTouchEvent_expansionCanBeBlocked() {
+         onTouchEvent(MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 0f, 0f, 0));
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/shade/QuickSettingsControllerTest.java b/packages/SystemUI/tests/src/com/android/systemui/shade/QuickSettingsControllerTest.java
+index d013b0a5..bf619e4d 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/shade/QuickSettingsControllerTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/shade/QuickSettingsControllerTest.java
+@@ -339,6 +339,40 @@ public class QuickSettingsControllerTest extends SysuiTestCase {
+         assertThat(mQsController.getExpansionHeight()).isEqualTo(QS_FRAME_BOTTOM / 2 + 1);
+     }
+ 
++    @Test
++    public void binaryShade_qsDragCommitsFullyExpandedEndpointAtThreshold() {
++        when(mNotificationPanelViewController.isBinaryShadeEnabled()).thenReturn(true);
++        mQsController.setQs(mQs);
++        when(mQs.getDesiredHeight()).thenReturn(QS_FRAME_BOTTOM);
++        mQsController.onHeightChanged();
++        mQsController.setExpansionHeight(mQsController.getMinExpansionHeight());
++        mQsController.handleTouch(
++                createMotionEvent(0, QS_FRAME_BOTTOM / 4, ACTION_DOWN), false, false);
++
++        mQsController.handleTouch(
++                createMotionEvent(0, QS_FRAME_BOTTOM / 4 + 100, ACTION_MOVE), false, false);
++
++        assertThat(mQsController.getExpansionHeight()).isEqualTo((float) QS_FRAME_BOTTOM);
++        assertThat(mQsController.isTracking()).isFalse();
++        verify(mNotificationPanelViewController).commitBinaryShadeEndpointFrame(true);
++    }
++
++    @Test
++    public void binaryShade_programmaticQsCloseIsImmediate() {
++        when(mNotificationPanelViewController.isBinaryShadeEnabled()).thenReturn(true);
++        mQsController.setQs(mQs);
++        when(mQs.getDesiredHeight()).thenReturn(QS_FRAME_BOTTOM);
++        mQsController.onHeightChanged();
++        mQsController.setExpansionHeight(QS_FRAME_BOTTOM);
++
++        mQsController.animateCloseQs(false /* animateAway */);
++
++        assertThat(mQsController.getExpansionHeight()).isEqualTo(
++                (float) mQsController.getMinExpansionHeight());
++        assertThat(mQsController.isExpansionAnimating()).isFalse();
++        verify(mNotificationPanelViewController).commitBinaryShadeEndpointFrame(true);
++    }
++
+     @Test
+     public void handleTouch_downActionInQsArea() {
+         mQsController.setQs(mQs);

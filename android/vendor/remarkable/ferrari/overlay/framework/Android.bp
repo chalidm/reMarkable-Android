@@ -1,0 +1,6 @@
+runtime_resource_overlay {
+    name: "RemarkableEinkFrameworkOverlay",
+    manifest: "AndroidManifest.xml",
+    resource_dirs: ["res"],
+    product_specific: true,
+}

@@ -1,0 +1,29 @@
+cc_library_shared {
+    name: "libremarkable_frame_client",
+    vendor: true,
+    srcs: ["rm_frame_client.c"],
+    export_include_dirs: ["include"],
+    cflags: [
+        "-DRM_FRAME_WIDTH=1620U",
+        "-DRM_FRAME_HEIGHT=2160U",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    stl: "none",
+}
+
+cc_library_shared {
+    name: "libremarkable_frame_client_chiappa",
+    vendor: true,
+    srcs: ["rm_frame_client.c"],
+    export_include_dirs: ["include"],
+    cflags: [
+        "-DRM_FRAME_WIDTH=954U",
+        "-DRM_FRAME_HEIGHT=1696U",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    stl: "none",
+}

@@ -1,0 +1,45 @@
+[Unit]
+Description=Paper Pro Android host sleep coordinator
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=rm-android-displayd.service rm-androidd.service rm-android-container.service
+RequiresMountsFor=/home/root/.local/share/remarkable-android
+# Sleep is optional and fail-closed. A coordinator crash must never use the
+# display stack's reboot-on-crash policy.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+StartLimitAction=none
+
+[Service]
+Type=simple
+# Cover startup, crashes and failed execs. The daemon adopts this named lock
+# and releases it only after Android, the panel and wake sources all agree.
+ExecStartPre=/bin/sh -ec 'printf remarkable-android-sleep > /sys/power/wake_lock'
+# Keep the fail-closed coordinator self-contained at early boot.  The normal
+# tmpfiles pass creates this shared guest bridge, but an upgraded host payload
+# may be started once before that definition is present on an older root.
+ExecStartPre=/bin/mkdir -p /run/remarkable-android-guest
+ExecStartPre=/bin/touch /run/remarkable-android-guest/sleep-bridge-enabled
+# displayd deliberately keeps Quill alive after submitting the standby frame,
+# so its full-colour waveform can finish before the bridges are stopped.
+ExecStart=/usr/sbin/rm-android-sleepd --socket /run/remarkable-android-guest/sleep-control.sock --resume-probe-file /run/remarkable-android-guest/sleep-resume-probe --display-tuning-file /run/remarkable-android/display-tuning --eink-tuning-preferences /var/lib/remarkable-android/data/android-data/data/com.remarkable.eink.center/shared_prefs/eink_tuning.xml --wifi-sleep-restore-marker /home/root/.local/share/remarkable-android/wifi-sleep-restore --standby-freeze /run/remarkable-android/standby-base-frozen --hall-device /dev/remarkable-hall --marker-device /dev/remarkable-marker --standby-timeout-ms 8000 --power-wake-grace-ms 2000
+ExecStopPost=-/bin/sh -c 'printf remarkable-android-sleep > /sys/power/wake_lock'
+ExecStopPost=-/bin/rm -f /run/remarkable-android-guest/sleep-bridge-enabled
+Restart=always
+RestartSec=1
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/remarkable-android
+ReadWritePaths=-/run/remarkable-android-guest
+ReadWritePaths=/home/root/.local/share/remarkable-android
+ReadWritePaths=/sys/power/wake_lock /sys/power/wake_unlock
+ReadWritePaths=-/sys/devices/platform/suspend-event/target_pid
+ReadWritePaths=-/sys/class/power_supply/max77963-charger/charger_mode
+ReadWritePaths=-/sys/class/power_supply/max77818-charger/charger_mode
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

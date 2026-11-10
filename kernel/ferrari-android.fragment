@@ -1,0 +1,155 @@
+# AArch32 EL0 support.  The stock reMarkable userspace is pure 64-bit so the
+# vendor defconfig leaves this off, but Android 12's init requires it even for
+# an ARM64-only build: SetMmapRndBitsAction (system/core/init/security.cpp)
+# unconditionally calls SetMmapRndBitsMin(16, 16, compat=true) on __aarch64__,
+# which writes /proc/sys/vm/mmap_rnd_compat_bits.  That sysctl only exists when
+# CONFIG_COMPAT is enabled; without it init aborts with "Unable to set adequate
+# mmap entropy value!" and exits 6 before reaching second stage.
+CONFIG_COMPAT=y
+
+# Keep the host's audited .ko paths stable. The vendor defconfigs (3.28 and
+# later) enable automatic Zstandard compression, including for our external
+# fence module.
+# CONFIG_MODULE_COMPRESS is not set
+
+# The 3.29 vendor defconfigs stop signing modules during the build
+# (MODULE_SIG_ALL off) because the vendor signs them afterwards with its own
+# key. This kernel carries its own build-time key instead, so keep every
+# in-tree and external module signed and loadable without tainting the host.
+CONFIG_MODULE_SIG_ALL=y
+
+# Android/reDroid IPC and memory sharing.
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
+# binderfs must stay off.  drivers/android/binder.c only registers the legacy
+# /dev/binder, /dev/hwbinder and /dev/vndbinder misc devices when
+# !IS_ENABLED(CONFIG_ANDROID_BINDERFS); with binderfs on, the devices exist
+# only inside a mounted binderfs and carry a dynamically allocated char major.
+# The OCI bundle binds the legacy nodes and its device cgroup allows misc
+# (major 10), so enabling binderfs silently removes Binder from the container.
+# CONFIG_ANDROID_BINDERFS is not set
+CONFIG_MEMFD_CREATE=y
+CONFIG_DMABUF_HEAPS=y
+CONFIG_DMABUF_HEAPS_SYSTEM=y
+CONFIG_DMABUF_HEAPS_CMA=y
+
+# Container isolation required by the OCI runtime.
+CONFIG_NAMESPACES=y
+CONFIG_UTS_NS=y
+CONFIG_TIME_NS=y
+CONFIG_IPC_NS=y
+CONFIG_USER_NS=y
+CONFIG_PID_NS=y
+CONFIG_NET_NS=y
+CONFIG_CGROUPS=y
+CONFIG_MEMCG=y
+# Linux 6.11 split the legacy controllers behind their own options, both
+# default n.  The stock Paper Pro userspace runs systemd in hybrid mode and the
+# OCI runtime drives the cgroup v1 paths, so CONFIG_MEMCG alone leaves memcg
+# reachable only through cgroup v2: "memory" never appears in /proc/cgroups,
+# systemd never mounts it, and runc fails the container with
+# "cannot set memory limit: container could not join or create cgroup".
+CONFIG_MEMCG_V1=y
+CONFIG_CPUSETS_V1=y
+# The session switch freezes the whole container across a Xochitl session
+# (docs/SESSION_SWITCH.md), and the system-sleep hook has always attempted
+# `runc pause` around suspend.  On this v1 hierarchy runc's pause is the v1
+# freezer controller (kernel/cgroup/legacy_freezer.c) - without this option
+# "freezer" never appears in /proc/cgroups, runtime-prepare cannot mount it,
+# and both pauses are silent no-ops.  The always-built v2 core freezer does
+# not help: stock systemd owns /sys/fs/cgroup as the legacy tmpfs layout.
+CONFIG_CGROUP_FREEZER=y
+CONFIG_BLK_CGROUP=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_CPUSETS=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_FAIR_GROUP_SCHED=y
+CONFIG_CGROUP_CPUACCT=y
+CONFIG_PSI=y
+# CONFIG_PSI_DEFAULT_DISABLED is not set
+CONFIG_SECCOMP=y
+CONFIG_SECCOMP_FILTER=y
+CONFIG_CHECKPOINT_RESTORE=y
+CONFIG_FHANDLE=y
+
+# Android root overlay and persistent-data filesystems.
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_ZSTD=y
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_EXT4_FS_SECURITY=y
+CONFIG_FUSE_FS=y
+
+# Host-owned Wi-Fi with an isolated Android veth/NAT network.
+CONFIG_VETH=y
+CONFIG_BRIDGE=y
+CONFIG_BRIDGE_NETFILTER=y
+CONFIG_TUN=y
+CONFIG_IPV6=y
+CONFIG_NETFILTER=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_NAT=y
+CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
+CONFIG_IP_NF_IPTABLES=y
+CONFIG_IP_NF_FILTER=y
+CONFIG_IP_NF_NAT=y
+CONFIG_IP_NF_TARGET_MASQUERADE=y
+
+# Android 13 treats bpfloader failure as fatal and netd depends on its pinned
+# cgroup, traffic-control, and socket-filter programs.  The Android 12 host
+# could run with only classic BPF, but SDK 33 requires the eBPF syscall/JIT and
+# the networking program types from Android's T 5.15 base configuration.
+CONFIG_BPF=y
+CONFIG_BPF_SYSCALL=y
+CONFIG_BPF_JIT=y
+CONFIG_BPF_JIT_ALWAYS_ON=y
+CONFIG_CGROUP_BPF=y
+CONFIG_NET_SCHED=y
+CONFIG_NET_SCH_INGRESS=y
+CONFIG_NET_CLS_ACT=y
+CONFIG_NET_CLS_BPF=y
+CONFIG_NET_CLS_U32=y
+CONFIG_NET_CLS_MATCHALL=y
+CONFIG_NET_ACT_POLICE=y
+CONFIG_NET_ACT_BPF=y
+CONFIG_NETFILTER_XT_MATCH_BPF=y
+
+# Android netd opens NETLINK_NETFILTER unconditionally for its NFLOG listener.
+# Without nfnetlink + nfnetlink_log, netd exits during startup and its init
+# onrestart action kills Zygote, preventing system_server from being forked.
+# Keep these modular so they can be loaded before the container starts and so
+# the stock host kernel footprint remains unchanged until Android is selected.
+CONFIG_NETFILTER_NETLINK=m
+CONFIG_NETFILTER_NETLINK_LOG=m
+
+# Resource pressure handling on the 2 GiB target.
+CONFIG_ZRAM=y
+CONFIG_ZRAM_BACKEND_ZSTD=y
+CONFIG_ZSMALLOC=y
+CONFIG_SWAP=y
+
+# Multi-Gen LRU: far cheaper reclaim than the classic active/inactive lists on
+# this memory-constrained target. With the classic LRU, app launches under the
+# container's 2 GiB memsw cap drove heavy compaction and kcompactd/kswapd CPU;
+# MGLRU ages pages by generation and reclaims with much less overhead.
+# LRU_GEN_ENABLED turns it on at boot so no sysfs write is needed.
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+
+# Android's routing model is policy routing: netd installs one route table per
+# network and fwmark rules to select them; the DNS resolver's per-network
+# state is created alongside. Without FIB rules every network comes up with
+# addresses but no reachable routes - Wi-Fi associated and DHCP'd, and then
+# every socket got ENETUNREACH while the resolver returned ENONET. The legacy
+# veth path masked this by using a main-table default route.
+# IP_MULTIPLE_TABLES is gated behind IP_ADVANCED_ROUTER; without the gate the
+# merge silently drops the IPv4 option while the ungated IPv6 one survives.
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_IPV6_MULTIPLE_TABLES=y

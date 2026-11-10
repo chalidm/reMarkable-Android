@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Supplemental OEM groups are the kernel-enforced identity captured over
+     SO_PEERCRED/SO_PEERGROUPS by the host brokers. Each permission is
+     platform-signature only; ordinary sideloaded apps cannot acquire them. -->
+<permissions>
+    <permission name="com.remarkable.permission.HOST_CONTROL">
+        <group gid="oem_2900" />
+    </permission>
+    <permission name="com.remarkable.permission.HOST_EINK_CONTROL">
+        <group gid="oem_2901" />
+    </permission>
+    <permission name="com.remarkable.permission.HOST_POWER_CONTROL">
+        <group gid="oem_2902" />
+    </permission>
+    <permission name="com.remarkable.permission.HOST_DISPLAY_METRICS">
+        <group gid="oem_2903" />
+    </permission>
+    <permission name="com.remarkable.permission.HOST_INK_CONTROL">
+        <group gid="oem_2905" />
+    </permission>
+</permissions>

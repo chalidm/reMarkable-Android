@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_label">E-Ink Center</string>
+    <string name="device_name" translatable="false">reMarkable Android</string>
+    <string name="watcher_unavailable">The display-mode watcher could not be started. Per-app settings will not apply.</string>
+    <string name="done">Done</string>
+    <string name="back">Back</string>
+    <string name="back_glyph" translatable="false">‹</string>
+    <string name="stepper_minus" translatable="false">−</string>
+    <string name="stepper_plus" translatable="false">+</string>
+    <string name="off">Off</string>
+    <string name="on">On</string>
+
+    <!-- Main screen -->
+    <string name="center_subtitle">How each app is drawn on the panel. Pick an app to change it.</string>
+    <string name="open_settings">Display &amp; system</string>
+    <string name="index_scope">Scope</string>
+    <string name="index_apps">Apps</string>
+    <string name="index_legend">has its own settings</string>
+    <string name="default_row">All apps</string>
+    <string name="default_row_caption">The default every app starts from</string>
+    <string name="default_package_caption">Applies to every app without its own settings</string>
+    <string name="scope_this_app">This app</string>
+    <string name="scope_follows_default">Follows all apps</string>
+    <string name="scope_default">Default</string>
+    <string name="note_app_fmt">Changes apply the next time %1$s is in front.</string>
+    <string name="note_default">Changes apply to every app that follows the default.</string>
+    <string name="preset_reader">Reader preset</string>
+    <string name="preset_balanced">Balanced preset</string>
+    <string name="revert_to_default">Revert to all apps</string>
+
+    <string name="section_waveform">Waveform</string>
+    <string name="mode_in_use">In use</string>
+    <string name="mode_detail_mono_fast">Fast B/W updates; allows more ghosting.</string>
+    <string name="mode_detail_mono_quality">Sharp B/W updates; slower but cleaner.</string>
+    <string name="mode_detail_color">Partial colour; cleans when ghost debt builds.</string>
+    <string name="mode_detail_color_full_gpu_ghost">Repaints every pixel after changes settle.</string>
+
+    <string name="section_refresh">Refresh</string>
+    <string name="section_cleanup">Cleanup</string>
+    <string name="section_timing">Update timing</string>
+    <string name="section_color">Colour</string>
+    <string name="cleanup_taps_explainer">Counts finger taps only — not pen, not scrolling — and only ones that changed the screen.</string>
+    <string name="refresh_idle">When idle</string>
+    <string name="refresh_pages">After page turns</string>
+    <string name="refresh_taps">After finger taps</string>
+    <string name="refresh_animation">Fast B/W during animations</string>
+    <string name="refresh_delay">Hold updates after a tap</string>
+    <string name="refresh_delay_fmt">%1$d ms</string>
+    <string name="refresh_scope_label">These settings come from</string>
+    <string name="not_used_in_mode_fmt">Not used in %1$s</string>
+    <string name="not_used_short">Not used</string>
+
+    <string name="section_pen">Pen</string>
+    <string name="pen_fast_ink">Low-latency pen overlay</string>
+    <string name="pen_fast_ink_thin">Thin</string>
+    <string name="pen_fast_ink_medium">Medium</string>
+    <string name="pen_fast_ink_bold">Bold</string>
+    <string name="pen_palm">Firmware palm rejection</string>
+    <string name="pen_flatten">Flatten colours to grey</string>
+
+    <string name="color_adjustments">Colour adjustments</string>
+    <string name="color_adjust">Adjust</string>
+    <string name="color_summary_neutral">Normal — none applied</string>
+    <string name="color_summary_custom">Custom</string>
+    <string name="color_pane_title_fmt">Colour: %1$s</string>
+    <string name="color_pane_note">Changes preview live in the app once it is in front. Each slider release is one panel update.</string>
+    <string name="color_general_section">Applies in every mode</string>
+    <string name="color_only_section_color">Colour only</string>
+    <string name="color_only_section_mono_fmt">Colour only — inactive in %1$s</string>
+    <string name="color_only_note">Still saved — they apply again the moment this app is set to a colour mode.</string>
+    <string name="color_reset_all">Reset all</string>
+    <string name="color_reset">Reset all colour adjustments</string>
+    <string name="color_slider_reset">Reset</string>
+    <string name="color_slider_reset_description">Reset %1$s</string>
+    <string name="color_brightness">Brightness</string>
+    <string name="color_contrast">Contrast</string>
+    <string name="color_gamma">Gamma</string>
+    <string name="color_saturation">Saturation</string>
+    <string name="color_hue">Hue</string>
+    <string name="color_temperature">Temperature</string>
+    <string name="color_tint">Tint</string>
+    <string name="color_red">Red</string>
+    <string name="color_green">Green</string>
+    <string name="color_blue">Blue</string>
+
+    <!-- Settings screen -->
+    <string name="settings_header">Display &amp; system</string>
+    <string name="back_to_apps">Back to apps</string>
+    <string name="settings_subtitle">Device behaviour. Everything here applies whatever app is in front.</string>
+    <string name="settings_footer">Waveform, refresh, pen and colour are per-app — they live on the All apps row in E-Ink Center.</string>
+    <string name="gesture_off_notice">Turn the gesture on to set this</string>
+
+    <string name="section_finger_feedback">Touch feedback</string>
+    <string name="finger_feedback_enable">Show finger taps instantly</string>
+    <string name="finger_feedback_explainer">Draws a brief ring at your fingertip with the fastest monochrome update. Fingers only, never the pen, and it never changes the app’s own mode.</string>
+
+    <string name="section_gesture">Quick-scroll gesture</string>
+    <string name="gesture_explainer">Tap, hold, then slide to force the fastest waveform while you scroll.</string>
+    <string name="gesture_enable">Tap-hold then slide</string>
+    <string name="gesture_hold">Hold before it arms (ms)</string>
+    <string name="gesture_slide">Slide distance to arm (px)</string>
+
+    <string name="section_background_apps">Background app memory</string>
+    <string name="background_apps_explainer">How many user apps keep running behind the one in front. With None, an app is stopped the moment you switch away and kept from working in the background: its card stays in Recents, but it cannot play media, sync or notify you until reopened.</string>
+    <string name="background_apps_caption">2 GiB of RAM, about 1.5 GiB for Android. Higher numbers trade responsiveness for keeping apps warm.</string>
+    <string name="background_apps_none">None</string>
+
+    <string name="section_sleep_network">Sleep &amp; network</string>
+    <string name="keep_wifi_awake_during_sleep">Keep Wi-Fi awake during sleep</string>
+    <string name="keep_wifi_awake_during_sleep_explainer">Off saves standby battery by turning Wi-Fi off when the screen sleeps. It turns back on after wake only when it was on before sleep. On keeps the connection active in standby.</string>
+
+    <string name="section_home_shortcuts">Home screen shortcuts</string>
+    <string name="home_shortcuts_explainer">Choose what opens when you tap the large clock or date on Home. Clock and Calendar remain the defaults.</string>
+    <string name="home_clock_link">Clock link</string>
+    <string name="home_calendar_link">Calendar link</string>
+    <string name="default_clock_app">Clock</string>
+    <string name="default_calendar_app">Calendar</string>
+    <string name="home_shortcut_default_fmt">%1$s (default)</string>
+    <string name="choose_clock_app">Choose an app for the clock</string>
+    <string name="choose_calendar_app">Choose an app for the date</string>
+    <string name="use_default">Default</string>
+    <string name="app_picker_unavailable">No app picker is available.</string>
+    <string name="home_shortcut_save_failed">The home-screen shortcut could not be saved.</string>
+
+    <string name="section_brightness">Frontlight</string>
+    <string name="brightness">Brightness</string>
+    <string name="brightness_fmt">%1$d%%</string>
+    <string name="brightness_unavailable">Unavailable</string>
+    <string name="brightness_explainer">The lamp is not the panel: dragging here costs no repaint, so this is the one control that stays a slider.</string>
+
+    <!-- Standby screen -->
+    <string name="standby_label">Standby Screen</string>
+    <string name="standby_header">Standby screen</string>
+    <string name="standby_explainer">Choose a full-screen image for sleep. Without one, the current page stays visible with the default standby marker. Either screen clears itself on wake.</string>
+    <string name="open_standby">Open standby screen</string>
+    <string name="standby_choose">Choose image</string>
+    <string name="standby_clear">Clear standby image</string>
+    <string name="standby_thumbnail_description">Currently selected standby image</string>
+    <string name="standby_loading">Checking the selected image…</string>
+    <string name="standby_working">Preparing the image…</string>
+    <string name="standby_stored">Standby image saved.</string>
+    <string name="standby_custom_selected">Custom standby image selected.</string>
+    <string name="standby_default_selected">Default standby screen selected.</string>
+    <string name="standby_clearing">Clearing the standby image…</string>
+    <string name="standby_cleared">Custom image cleared. The default standby screen will be used.</string>
+    <string name="standby_clear_failed">Could not clear the standby image.</string>
+    <string name="standby_failed">Could not set the standby image.</string>
+    <string name="standby_no_picker">No image picker is available on this device.</string>
+
+    <!-- Quick-mode overlay -->
+    <string name="quick_mode_unknown_app">This app</string>
+    <string name="quick_mode_subtitle">How this app is drawn on the panel.</string>
+    <string name="quick_tab_modes">Mode</string>
+    <string name="quick_tab_color">Colour</string>
+    <string name="quick_tab_refresh">Refresh</string>
+    <string name="quick_note_modes">Picking a mode applies it and closes the sheet.</string>
+    <string name="quick_note_color">Each press is one small update. Fine control lives in E-Ink Center.</string>
+    <string name="quick_note_refresh_default">Using All apps refresh settings. A change saves them for this app.</string>
+    <string name="quick_note_refresh_own">Using this app’s refresh settings. Other settings follow All apps.</string>
+</resources>

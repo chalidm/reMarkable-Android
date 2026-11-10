@@ -1,0 +1,9 @@
+a180f331264a9d2942d49e465bfd8f72ea9da0e407bef9bb8c31d6554a131e17  usr/sbin/rm-apply-ota.sh
+a6fa5c4128d17d45546cba76fbc417c1f4310c30406ea1d045b62343a759bc71  usr/sbin/rm-emergency.sh
+b5f18ccef0a9cf890c7d721b58e5c406b2f311db55e4e16e17eb1e0c9c40ed31  usr/lib/systemd/system-sleep/sleep-hibernate.sh
+c2baad226325bcea5d50e1fc765b4241a1e18a368da1c7d424a633ade63dc5d2  usr/sbin/rootdev
+c6376adabb4cf57725e5c359b7d0c41ba359385152d4c84dc832ad1b75370bfb  usr/sbin/rm-sanity.sh
+e76f51ebb4b37c36b8bd3b3f46608187abd3b42f453d8cd7668333cf76a4fa09  usr/bin/mmc
+ee198afd46670da151363458464737005cf956615a223e190f9c129efb812f71  usr/sbin/rm-reset-boot-count.sh
+f46c7dc8903eceb27f8ec59e158d3b2b82d415d07053abbc617982fbb23e8f90  usr/sbin/swupdate-from-image-file
+f8b811f9736735b1849247b6c80fc1fca042b16d5474e8dbfd2cc93f5fee701d  usr/sbin/boot-reason-check.sh

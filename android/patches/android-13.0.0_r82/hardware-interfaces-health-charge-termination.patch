@@ -1,0 +1,74 @@
+diff --git a/health/aidl/default/main.cpp b/health/aidl/default/main.cpp
+index 03b2ecb..fbd2cfe 100644
+--- a/health/aidl/default/main.cpp
++++ b/health/aidl/default/main.cpp
+@@ -14,7 +14,9 @@
+  * limitations under the License.
+  */
+ 
++#include <android-base/file.h>
+ #include <android-base/logging.h>
++#include <android-base/strings.h>
+ #include <android/binder_interface_utils.h>
+ #include <health-impl/Health.h>
+ #include <health/utils.h>
+@@ -27,8 +29,10 @@
+ #include <health-impl/ChargerUtils.h>
+ #endif
+ 
++using aidl::android::hardware::health::BatteryStatus;
+ using aidl::android::hardware::health::HalHealthLoop;
+ using aidl::android::hardware::health::Health;
++using aidl::android::hardware::health::HealthInfo;
+ 
+ #if !CHARGER_FORCE_NO_UI
+ using aidl::android::hardware::health::charger::ChargerCallback;
+@@ -38,6 +42,39 @@ using aidl::android::hardware::health::charger::ChargerModeMain;
+ static constexpr const char* gInstanceName = "default";
+ static constexpr std::string_view gChargerArg{"--charger"};
+ 
++namespace {
++
++constexpr const char* kFerrariChargerStatus = "/sys/class/power_supply/max77963-charger/status";
++
++class FerrariHealth final : public Health {
++  public:
++    using Health::Health;
++
++  protected:
++    void UpdateHealthInfo(HealthInfo* health_info) override {
++        // At charge termination the MAX1726x fuel gauge follows the tiny
++        // top-off current around zero and alternates its status between
++        // Charging and Discharging. The MAX77963 charger independently and
++        // consistently reports Full. Propagating the gauge oscillation makes
++        // SystemUI alternate the battery glyph on every health poll, which is
++        // particularly visible (and deposits pigment) on an e-ink panel.
++        // Normalize only the unambiguous charge-terminated edge. Below 99%, or
++        // whenever USB/the charger does not agree, retain the kernel status.
++        if (health_info == nullptr || !health_info->chargerUsbOnline ||
++            health_info->batteryLevel < 99) {
++            return;
++        }
++
++        std::string charger_status;
++        if (android::base::ReadFileToString(kFerrariChargerStatus, &charger_status) &&
++            android::base::Trim(charger_status) == "Full") {
++            health_info->batteryStatus = BatteryStatus::FULL;
++        }
++    }
++};
++
++}  // namespace
++
+ int main(int argc, char** argv) {
+ #ifdef __ANDROID_RECOVERY__
+     android::base::InitLogging(argv, android::base::KernelLogger);
+@@ -46,7 +83,7 @@ int main(int argc, char** argv) {
+     // make a default health service
+     auto config = std::make_unique<healthd_config>();
+     ::android::hardware::health::InitHealthdConfig(config.get());
+-    auto binder = ndk::SharedRefBase::make<Health>(gInstanceName, std::move(config));
++    auto binder = ndk::SharedRefBase::make<FerrariHealth>(gInstanceName, std::move(config));
+ 
+     if (argc >= 2 && argv[1] == gChargerArg) {
+ #if !CHARGER_FORCE_NO_UI

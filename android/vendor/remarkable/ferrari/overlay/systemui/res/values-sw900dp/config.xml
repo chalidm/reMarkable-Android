@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Paper Pro selects SystemUI's sw900dp navigation configuration. Keep
+     the custom/stock split at the same specificity so the RRO wins. -->
+<resources>
+    <string name="config_navBarLayout" translatable="false">eink_refresh[1WC],eink_pen_refresh[1WC],eink_fast_ink[1WC],eink_mode[1WC],margin_notes[1WC];;back[1WC],home[1WC],recent[1WC]</string>
+    <string name="config_navBarLayoutQuickstep" translatable="false">eink_refresh[1.2WC],eink_pen_refresh[1.2WC],eink_fast_ink[1.2WC],eink_mode[1.2WC],margin_notes[1.2WC];;back[1.2WC],home[1.2WC],contextual[1.2WC]</string>
+</resources>

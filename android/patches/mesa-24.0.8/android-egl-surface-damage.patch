@@ -1,0 +1,109 @@
+--- a/src/egl/drivers/dri2/platform_android.c
++++ b/src/egl/drivers/dri2/platform_android.c
+@@ -40,5 +40,6 @@
+ #include <drm-uapi/drm_fourcc.h>
+ #include <sync/sync.h>
++#include <system/window.h>
+ #include <sys/types.h>
+ 
+ #include "util/compiler.h"
+@@ -1006,6 +1007,80 @@
+    return EGL_TRUE;
+ }
+ 
++static bool
++droid_surface_damage_enabled(void)
++{
++   char value[PROPERTY_VALUE_MAX];
++   property_get("debug.rm.egl.surface_damage", value, "1");
++   return strcmp(value, "0") != 0 && strcasecmp(value, "false") != 0 &&
++          strcasecmp(value, "off") != 0;
++}
++
++static EGLBoolean
++droid_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
++                               const EGLint *rects, EGLint n_rects)
++{
++   struct dri2_egl_surface *dri2_surf = dri2_egl_surface(draw);
++
++   /* The Android platform wrapper passes producer damage to ANativeWindow as
++    * well, but the vendor implementation must uphold the extension contract
++    * independently. Keeping the final declaration here also replaces the
++    * wrapper's historical leading empty rectangles with the exact region.
++    */
++   if (n_rects > 0 && n_rects <= 4096 && rects &&
++       dri2_surf->base.Type == EGL_WINDOW_BIT && dri2_surf->window) {
++      android_native_rect_t stack_rects[16];
++      android_native_rect_t *native_rects = stack_rects;
++      size_t native_count = 0;
++
++      if (n_rects > (EGLint)ARRAY_SIZE(stack_rects))
++         native_rects = malloc((size_t)n_rects * sizeof(*native_rects));
++
++      if (native_rects) {
++         const int64_t surface_width = draw->Width;
++         const int64_t surface_height = draw->Height;
++         for (EGLint i = 0; i < n_rects; ++i) {
++            const EGLint *rect = &rects[i * 4];
++            int64_t left = rect[0];
++            int64_t bottom = rect[1];
++            int64_t right = left + (int64_t)rect[2];
++            int64_t top = bottom + (int64_t)rect[3];
++
++            if (right <= left || top <= bottom)
++               continue;
++            left = CLAMP(left, 0, surface_width);
++            right = CLAMP(right, 0, surface_width);
++            bottom = CLAMP(bottom, 0, surface_height);
++            top = CLAMP(top, 0, surface_height);
++            if (right <= left || top <= bottom)
++               continue;
++
++            native_rects[native_count++] = (android_native_rect_t) {
++               .left = (int32_t)left,
++               .top = (int32_t)top,
++               .right = (int32_t)right,
++               .bottom = (int32_t)bottom,
++            };
++         }
++
++         /* One empty rectangle is the platform encoding for genuinely empty
++          * damage; zero rectangles would widen it to the full surface. */
++         if (native_count == 0)
++            native_rects[native_count++] = (android_native_rect_t) {0, 0, 0, 0};
++
++         if (native_window_set_surface_damage(dri2_surf->window, native_rects,
++                                              native_count) != 0) {
++            _eglLog(_EGL_WARNING,
++                    "Android EGL could not forward bounded surface damage");
++         }
++         if (native_rects != stack_rects)
++            free(native_rects);
++      }
++   }
++
++   return droid_swap_buffers(disp, draw);
++}
++
+ static EGLBoolean
+ droid_query_surface(_EGLDisplay *disp, _EGLSurface *surf, EGLint attribute,
+                     EGLint *value)
+@@ -1205,6 +1280,7 @@
+    .destroy_surface = droid_destroy_surface,
+    .create_image = droid_create_image_khr,
+    .swap_buffers = droid_swap_buffers,
++   .swap_buffers_with_damage = droid_swap_buffers_with_damage,
+    .swap_interval = droid_swap_interval,
+    .query_buffer_age = droid_query_buffer_age,
+    .query_surface = droid_query_surface,
+@@ -1536,6 +1612,10 @@
+    disp->Extensions.ANDROID_framebuffer_target = EGL_TRUE;
+    disp->Extensions.ANDROID_image_native_buffer = EGL_TRUE;
+    disp->Extensions.ANDROID_recordable = EGL_TRUE;
++   if (droid_surface_damage_enabled()) {
++      disp->Extensions.EXT_swap_buffers_with_damage = EGL_TRUE;
++      _eglLog(_EGL_INFO, "RM Android EGL surface-damage forwarding active");
++   }
+ 
+    /* Querying buffer age requires a buffer to be dequeued.  Without
+     * EGL_ANDROID_native_fence_sync, dequeue might call eglClientWaitSync and

@@ -1,0 +1,924 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+config=/etc/remarkable-android/device.env
+[[ -r "$config" ]] || { echo "Missing Android host configuration" >&2; exit 1; }
+# shellcheck disable=SC1090
+source "$config"
+# Both published device contracts are fixed at 15 Hz. Early Move/Paper Pro
+# payloads predate RM_ANDROID_FPS in device.env, so retain that exact contract
+# while allowing current images to state it explicitly.
+RM_ANDROID_FPS="${RM_ANDROID_FPS:-15}"
+required=(RM_ANDROID_RUNTIME_CHANNEL RM_ANDROID_DATA_BYTES RM_ANDROID_NETWORK \
+          RM_ANDROID_HOST_ADDRESS RM_ANDROID_GUEST_ADDRESS RM_ANDROID_GATEWAY \
+          RM_ANDROID_GPU_MODE RM_DEVICE_FAMILY RM_ANDROID_WIDTH \
+          RM_ANDROID_HEIGHT RM_ANDROID_DPI RM_ANDROID_FPS \
+          RM_ANDROID_CPU_RENDER_LANES RM_ROOT_STATE_SYSFS)
+for name in "${required[@]}"; do
+    [[ -n "${!name:-}" ]] || { echo "Missing $name in $config" >&2; exit 1; }
+done
+case "$RM_ANDROID_CPU_RENDER_LANES" in
+    1|2|3|4) ;;
+    *) echo "Invalid RM_ANDROID_CPU_RENDER_LANES in $config" >&2; exit 1 ;;
+esac
+[[ "$RM_ANDROID_RUNTIME_CHANNEL" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || {
+    echo "Invalid Android runtime channel" >&2
+    exit 1
+}
+[[ "$RM_ANDROID_GPU_MODE" == auto || "$RM_ANDROID_GPU_MODE" == hardware ||
+   "$RM_ANDROID_GPU_MODE" == software ]] || {
+    echo "Invalid Android GPU mode" >&2
+    exit 1
+}
+case "${RM_ANDROID_CACHED_CLIENT_TARGET:-auto}" in
+    auto|0|1) ;;
+    *) echo "Invalid cached client-target policy" >&2; exit 1 ;;
+esac
+
+state_root=/var/lib/remarkable-android
+asset_root="/home/root/.local/share/remarkable-android/$RM_ANDROID_RUNTIME_CHANNEL"
+run_root=/run/remarkable-android
+guest_run_root=/run/remarkable-android-guest
+lock_dir="$run_root/runtime-prepare.lock"
+network_namespace=rm-android
+host_interface=rm-android0
+peer_interface=rm-android1
+guest_interface=eth0
+# The veth is Android's fallback uplink. Its traffic may leave only through the
+# Wi-Fi interface, and nothing is forwarded across the USB gadget link to the
+# user's computer in either direction (see configure_guest_firewall).
+uplink_interface="${RM_ANDROID_UPLINK_INTERFACE:-wlan+}"
+usb_link_interface='usb+'
+firewall_chain=RM_ANDROID_FORWARD
+rootfs_image="$asset_root/redroid-rootfs.squashfs"
+custom_image="${RM_ANDROID_CUSTOM_IMAGE:-$asset_root/remarkable-android-overlay.squashfs}"
+data_image="$asset_root/android-data.ext4"
+asset_manifest="${RM_ANDROID_ASSET_MANIFEST:-/usr/lib/remarkable-android/runtime-assets.sha256}"
+gpu_prepare=/usr/lib/remarkable-android/gpu-prepare
+oci_device_policy=/usr/lib/remarkable-android/oci-device-policy
+oci_policy_template=/usr/lib/remarkable-android/oci/config.json
+# A runtime-only hot-patch cannot write the immutable stock root. Let its
+# content-addressed helper and matching template travel beside this script
+# while keeping the normal installed paths authoritative for release payloads.
+script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+if [[ -x "$script_dir/oci-device-policy" &&
+      -f "$script_dir/oci-config.json" ]]; then
+    oci_device_policy="$script_dir/oci-device-policy"
+    oci_policy_template="$script_dir/oci-config.json"
+fi
+private_run_root=/run/remarkable-android-private
+
+is_mounted() { grep -qs " $1 " /proc/mounts; }
+
+mounted_loop_backing_file() {
+    local mountpoint="$1" source loop_name backing
+    source="$(awk -v wanted="$mountpoint" '$2 == wanted { print $1; exit }' /proc/mounts)"
+    [[ "$source" == /dev/loop* ]] || return 1
+    loop_name="${source##*/}"
+    [[ -r "/sys/class/block/$loop_name/loop/backing_file" ]] || return 1
+    IFS= read -r backing < "/sys/class/block/$loop_name/loop/backing_file"
+    [[ -n "$backing" ]] || return 1
+    readlink -f -- "$backing"
+}
+
+# `stage` is deliberately detached from sessiond. A quick switch back can
+# therefore reach ExecStartPre while staging is still hashing or mounting a
+# layer. Serialize every verb so start either consumes the completed stage or
+# performs the work itself, never racing a second loop mount. The lock lives in
+# /run (and therefore cannot survive a reboot); the recorded /proc start time
+# makes stale-owner cleanup safe against PID reuse.
+runtime_lock_start_time=""
+release_runtime_lock() {
+    local owner_pid owner_start
+    [[ -d "$lock_dir" && -r "$lock_dir/owner" ]] || return 0
+    read -r owner_pid owner_start < "$lock_dir/owner" || return 0
+    [[ "$owner_pid" == "$$" && "$owner_start" == "$runtime_lock_start_time" ]] || return 0
+    rm -f "$lock_dir/owner"
+    rmdir "$lock_dir" 2>/dev/null || true
+}
+
+acquire_runtime_lock() {
+    local owner_pid owner_start live_start missing_owner=0
+    mkdir -p "$run_root"
+    runtime_lock_start_time="$(awk '{print $22}' "/proc/$$/stat")"
+    [[ -n "$runtime_lock_start_time" ]] || {
+        echo "Cannot identify runtime preparation lock owner" >&2
+        exit 1
+    }
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        if [[ -r "$lock_dir/owner" ]] &&
+           read -r owner_pid owner_start < "$lock_dir/owner"; then
+            live_start=""
+            if [[ "$owner_pid" =~ ^[0-9]+$ && "$owner_start" =~ ^[0-9]+$ &&
+                  -r "/proc/$owner_pid/stat" ]]; then
+                live_start="$(awk '{print $22}' "/proc/$owner_pid/stat" 2>/dev/null || true)"
+            fi
+            if [[ "$live_start" != "$owner_start" ]]; then
+                rm -f "$lock_dir/owner"
+                rmdir "$lock_dir" 2>/dev/null || true
+                continue
+            fi
+            missing_owner=0
+        else
+            # Do not steal the directory in the tiny window between its mkdir
+            # and owner write. If that creator actually died, five seconds is a
+            # bounded price to recover without a reboot.
+            missing_owner=$((missing_owner + 1))
+            if (( missing_owner >= 50 )); then
+                rmdir "$lock_dir" 2>/dev/null || true
+                missing_owner=0
+                continue
+            fi
+        fi
+        sleep 0.1
+    done
+    printf '%s %s\n' "$$" "$runtime_lock_start_time" > "$lock_dir/owner"
+    trap release_runtime_lock EXIT
+}
+
+# Stock systemd up to 3.28 runs in hybrid mode and the container uses cgroup v1
+# controllers. From 3.29 on it only supports the unified v2 hierarchy, whose
+# root is the one place that carries cgroup.controllers.
+host_cgroups_unified() {
+    [[ -f /sys/fs/cgroup/cgroup.controllers ]]
+}
+
+# On the unified hierarchy the container is an explicit child of this service's
+# delegated cgroup (rendered into the OCI config by oci-device-policy, mirrored
+# by rm-android-sessiond's freezer probe).
+unified_service_cgroup=/sys/fs/cgroup/system.slice/rm-android-container.service
+unified_container_cgroup="$unified_service_cgroup/rm-android"
+
+cgroup_controller_mounted() {
+    local controller="$1"
+    awk -v wanted="$controller" '
+        $3 == "cgroup" {
+            count = split($4, options, ",")
+            for (option_index = 1; option_index <= count; ++option_index)
+                if (options[option_index] == wanted) found = 1
+        }
+        END { exit !found }
+    ' /proc/mounts
+}
+
+verify_immutable_asset() {
+    local artifact="$1" name expected listed extra matches
+    name="$(basename "$artifact")"
+    [[ -r "$asset_manifest" ]] || { echo "Missing trusted runtime asset manifest" >&2; exit 1; }
+    matches="$(grep -cE "^[0-9a-f]{64}  ${name}$" "$asset_manifest" || true)"
+    [[ "$matches" == 1 ]] || { echo "Trusted runtime hash is missing or ambiguous: $name" >&2; exit 1; }
+    read -r expected listed extra < <(grep -E "^[0-9a-f]{64}  ${name}$" "$asset_manifest")
+    [[ -z "${extra:-}" && "$listed" == "$name" &&
+       "$(sha256sum "$artifact" | cut -d' ' -f1)" == "$expected" ]] || {
+        echo "Immutable runtime asset failed its trusted hash: $name" >&2
+        exit 1
+    }
+}
+
+prepare_immutable_layer() {
+    local image="$1" mountpoint="$2" expected mounted
+    expected="$(readlink -f -- "$image")"
+    [[ -n "$expected" ]] || {
+        echo "Cannot resolve immutable runtime layer: $image" >&2
+        exit 1
+    }
+    if is_mounted "$mountpoint"; then
+        mounted="$(mounted_loop_backing_file "$mountpoint" 2>/dev/null || true)"
+        if [[ "$mounted" == "$expected" ]]; then
+            # This exact immutable image was hash-verified immediately before
+            # its loop mount in this boot. Avoid re-hashing hundreds of MiB.
+            return
+        fi
+        # The detached stock-session stage normally mounts the canonical
+        # overlay. An attended hot patch can select another verified overlay
+        # before Android starts. Reusing the old loop mount silently boots the
+        # wrong APKs (and used to resurrect Gallery's 60-second camera ANR).
+        # It is safe to replace only before the merged root exists.
+        if is_mounted "$state_root/rootfs"; then
+            echo "Immutable runtime layer changed while the merged root is mounted: $mountpoint" >&2
+            exit 1
+        fi
+        echo "Replacing stale immutable layer mount: ${mounted:-unknown} -> $expected" >&2
+        umount "$mountpoint"
+    fi
+    verify_immutable_asset "$image"
+    mount -t squashfs -o loop,ro,nosuid,nodev "$image" "$mountpoint"
+}
+
+prepare_layer_mounts() {
+    mkdir -p "$state_root/lower" "$state_root/custom" "$run_root"
+    prepare_immutable_layer "$rootfs_image" "$state_root/lower"
+    prepare_immutable_layer "$custom_image" "$state_root/custom"
+}
+
+stage() {
+    for command in mount sha256sum; do
+        command -v "$command" >/dev/null 2>&1 || {
+            echo "Missing runtime staging command: $command" >&2
+            exit 1
+        }
+    done
+    [[ -r "$rootfs_image" ]] || { echo "Missing $rootfs_image" >&2; exit 1; }
+    [[ -r "$custom_image" ]] || { echo "Missing $custom_image" >&2; exit 1; }
+    prepare_layer_mounts
+    echo "Android immutable runtime layers staged" >&2
+}
+
+# The stock root only has BusyBox's ip applet (address|route|link|tunnel),
+# which cannot create a named network namespace or a veth pair.  The real
+# iproute2 binary is shipped privately.  Its basename must stay exactly "ip":
+# ip.c strips the first two characters of any longer argv[0] and treats the
+# rest as the object, which is how iplink/ipaddr work.
+ip_bin=/usr/lib/remarkable-android/bin/ip
+
+# The host's FORWARD policy is ACCEPT, so the permitted paths are spelled out
+# and everything else that touches the veth or the USB link ends in a DROP that
+# is installed first and always stays last in the chain:
+#   - replies from the Wi-Fi uplink back to the guest;
+#   - guest traffic out of the Wi-Fi uplink, masqueraded;
+#   - nothing else. In particular an app cannot reach the computer on the USB
+#     link (the tablet's address there is a trusted peer for that computer),
+#     and that computer or the Wi-Fi LAN cannot route into the guest or across
+#     the tablet.
+configure_guest_firewall() {
+    local device direction
+    remove_legacy_guest_firewall
+    iptables -N "$firewall_chain" 2>/dev/null || true
+    iptables -C "$firewall_chain" -j DROP 2>/dev/null || \
+        iptables -A "$firewall_chain" -j DROP
+    iptables -C "$firewall_chain" -i "$uplink_interface" -o "$host_interface" \
+        -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+        iptables -I "$firewall_chain" 1 -i "$uplink_interface" -o "$host_interface" \
+            -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    iptables -C "$firewall_chain" -i "$host_interface" -o "$uplink_interface" \
+        -j ACCEPT 2>/dev/null || \
+        iptables -I "$firewall_chain" 1 -i "$host_interface" -o "$uplink_interface" -j ACCEPT
+    for device in "$host_interface" "$usb_link_interface"; do
+        for direction in -i -o; do
+            iptables -C FORWARD "$direction" "$device" -j "$firewall_chain" 2>/dev/null || \
+                iptables -I FORWARD 1 "$direction" "$device" -j "$firewall_chain"
+        done
+    done
+    iptables -t nat -C POSTROUTING -s "$RM_ANDROID_NETWORK" -o "$uplink_interface" \
+        -j MASQUERADE 2>/dev/null || \
+        iptables -t nat -A POSTROUTING -s "$RM_ANDROID_NETWORK" -o "$uplink_interface" \
+            -j MASQUERADE
+}
+
+# Earlier builds forwarded and masqueraded the guest's traffic to every
+# interface. Remove those rules wherever they are still loaded.
+remove_legacy_guest_firewall() {
+    iptables -t nat -D POSTROUTING -s "$RM_ANDROID_NETWORK" -j MASQUERADE 2>/dev/null || true
+    iptables -D FORWARD -i "$host_interface" -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -o "$host_interface" -m conntrack --ctstate RELATED,ESTABLISHED \
+        -j ACCEPT 2>/dev/null || true
+}
+
+remove_guest_firewall() {
+    local device direction
+    for device in "$host_interface" "$usb_link_interface"; do
+        for direction in -i -o; do
+            while iptables -D FORWARD "$direction" "$device" -j "$firewall_chain" 2>/dev/null; do
+                :
+            done
+        done
+    done
+    iptables -F "$firewall_chain" 2>/dev/null || true
+    iptables -X "$firewall_chain" 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -s "$RM_ANDROID_NETWORK" -o "$uplink_interface" \
+        -j MASQUERADE 2>/dev/null || true
+    remove_legacy_guest_firewall
+}
+
+start() {
+    local packages_xml boot_id quarantine fsck_status dma_heap_device ipv6_disable
+    local boot_state_dir
+    for command in mount umount "$ip_bin" iptables modprobe sysctl sha256sum stat e2fsck; do
+        command -v "$command" >/dev/null 2>&1 || { echo "Missing runtime command: $command" >&2; exit 1; }
+    done
+    [[ -r "$rootfs_image" ]] || { echo "Missing $rootfs_image" >&2; exit 1; }
+    [[ -r "$custom_image" ]] || { echo "Missing $custom_image" >&2; exit 1; }
+    [[ -r "$data_image" ]] || { echo "Missing $data_image" >&2; exit 1; }
+    [[ -x "$oci_device_policy" ]] || {
+        echo "Missing OCI device-policy generator: $oci_device_policy" >&2
+        exit 1
+    }
+    rm -rf -- "$private_run_root"
+    # reDroid disables Codec2 when no DMA heap is passed into the container.
+    # The pinned target kernels assign dma_heap major 253 and the OCI
+    # policy creates only minor 0 (/dev/dma_heap/system). Fail before runc
+    # rather than booting a UI whose media sessions advance silently because
+    # every software decoder fails its first input-buffer allocation.
+    dma_heap_device=/dev/dma_heap/system
+    [[ -c "$dma_heap_device" ]] || {
+        echo "Required Android Codec2 DMA heap is missing: $dma_heap_device" >&2
+        exit 1
+    }
+    [[ "$(stat -c '%t:%T' "$dma_heap_device")" == fd:0 ]] || {
+        echo "Android Codec2 DMA heap no longer matches OCI device 253:0" >&2
+        exit 1
+    }
+    [[ "$(stat -c '%s' "$data_image")" == "$RM_ANDROID_DATA_BYTES" ]] || {
+        echo "Persistent Android data image has the wrong size" >&2
+        exit 1
+    }
+    mkdir -p "$state_root/lower" "$state_root/custom" "$state_root/data" \
+        "$state_root/volatile" \
+        "$state_root/rootfs" "$run_root" "$guest_run_root"
+    # Android sees only this curated, read-only bind at /dev/remarkable. Host
+    # state, policy inputs and internal rendering sockets remain in run_root.
+    # The sockets themselves retain their exact Android group ownership.
+    chown 0:0 "$run_root" "$guest_run_root"
+    chmod 0755 "$run_root" "$guest_run_root"
+
+    prepare_layer_mounts
+    if ! is_mounted "$state_root/data"; then
+        # The data image is intentionally unmounted in the stock session. A
+        # power loss can still leave its journal dirty, so preen before every
+        # loop mount. e2fsck 1 means errors were corrected; every other nonzero
+        # result needs operator attention and must fail closed.
+        fsck_status=0
+        e2fsck -p "$data_image" || fsck_status=$?
+        case "$fsck_status" in
+            0|1) ;;
+            *) echo "Persistent Android data preen failed (e2fsck=$fsck_status)" >&2; exit 1 ;;
+        esac
+        mount -t ext4 -o loop,rw,nosuid,nodev,noatime "$data_image" "$state_root/data"
+    fi
+    mkdir -p "$state_root/data/android-data"
+    chmod 0700 "$state_root/data/android-data"
+    # A power loss during PackageManager's first write can leave a zero-byte
+    # packages.xml. Android then dereferences a missing internal-volume
+    # version record and crash-loops system_server. Preserve the invalid file
+    # for diagnosis and let PackageManager take its clean reconstruction path.
+    packages_xml="$state_root/data/android-data/system/packages.xml"
+    if [[ -f "$packages_xml" && ! -L "$packages_xml" && ! -s "$packages_xml" ]]; then
+        boot_id="$(tr -d '-' < /proc/sys/kernel/random/boot_id)"
+        quarantine="${packages_xml}.zero-${boot_id}-$$"
+        mv -- "$packages_xml" "$quarantine"
+        echo "Quarantined zero-length Android package state: $quarantine" >&2
+    fi
+    if ! is_mounted "$state_root/volatile"; then
+        mount -t tmpfs -o nosuid,nodev,noexec,mode=0700,size=512m \
+            remarkable-android-volatile "$state_root/volatile"
+    fi
+    mkdir -p "$state_root/volatile/root-upper" "$state_root/volatile/root-work"
+    if ! is_mounted "$state_root/rootfs"; then
+        mount -t overlay overlay -o \
+            "lowerdir=$state_root/custom:$state_root/lower,upperdir=$state_root/volatile/root-upper,workdir=$state_root/volatile/root-work" \
+            "$state_root/rootfs"
+    fi
+
+    # The pinned reDroid layer exposes libdrm under its ELF SONAME while the
+    # locally built Mesa Android EGL module records Android's unversioned
+    # module name. Supply that compatibility name in the per-boot writable
+    # root, before runc starts SurfaceFlinger. Keeping it in the volatile
+    # overlay avoids mutating either verified squashfs layer.
+    if [[ ! -e "$state_root/rootfs/vendor/lib64/libdrm.so" &&
+          -e "$state_root/rootfs/vendor/lib64/libdrm.so.2" ]]; then
+        ln -s libdrm.so.2 "$state_root/rootfs/vendor/lib64/libdrm.so"
+    fi
+
+    # Mesa detects the actual compatibility defect: one etnaviv context trying
+    # to consume a BO whose producer still owns unsubmitted writes. Only that
+    # process switches to eager submission, and the producer always flushes
+    # itself. Keep global ETNA_MESA_DEBUG solely as a reversible positive-control
+    # diagnostic; it is deliberately empty by default.
+    rm -f "$state_root/rootfs/vendor/etc/init/rm-etna-flush.rc"
+    if [[ -n "${RM_ANDROID_ETNA_DEBUG-}" ]]; then
+        printf 'on early-init\n    export ETNA_MESA_DEBUG %s\n' \
+            "$RM_ANDROID_ETNA_DEBUG" \
+            > "$state_root/rootfs/vendor/etc/init/rm-etna-flush.rc"
+        chmod 0644 "$state_root/rootfs/vendor/etc/init/rm-etna-flush.rc"
+    fi
+
+    # The Android kernel can expose legacy v1 controllers that stock systemd
+    # did not mount. runc refuses the OCI resource request if any requested
+    # controller is enabled-but-unmounted. Detect controllers by mount option,
+    # not by the conventional directory name: stock combines cpu,cpuacct.
+    # /sys/fs/cgroup is a read-only tmpfs, so reopen it only while adding a
+    # genuinely missing hierarchy. The freezer is what makes `runc pause`
+    # real - the session switch and the suspend hook both rely on it
+    # (docs/SESSION_SWITCH.md).
+    if host_cgroups_unified; then
+        # Nothing to mount: runc drives the unified hierarchy directly, and
+        # creating a directory there would create a cgroup, not a mount point.
+        # The service unit delegates its subtree and keeps its own processes in
+        # a subgroup, so runc can enable controllers for the container cgroup.
+        # Say plainly when that contract is not in place; runc's own error for
+        # a missing memory.max is much harder to read in a boot journal.
+        for controller in memory pids; do
+            grep -qw "$controller" "$unified_service_cgroup/cgroup.controllers" 2>/dev/null ||
+                echo "The $controller controller is not delegated to rm-android-container.service" >&2
+        done
+        if grep -qx '0::/system.slice/rm-android-container.service' /proc/self/cgroup; then
+            echo "rm-android-container.service has no delegation subgroup; runc cannot enable controllers for the container" >&2
+        fi
+    else
+    for controller in memory cpuset cpu pids freezer; do
+        grep -qE "^${controller}[[:space:]]" /proc/cgroups || continue
+        cgroup_controller_mounted "$controller" && continue
+        mount -o remount,rw /sys/fs/cgroup
+        mkdir -p "/sys/fs/cgroup/$controller"
+        mount -t cgroup -o "$controller" cgroup "/sys/fs/cgroup/$controller" || {
+            rmdir "/sys/fs/cgroup/$controller" 2>/dev/null || true
+            echo "Could not mount the $controller cgroup controller" >&2
+        }
+        mount -o remount,ro /sys/fs/cgroup
+    done
+    fi
+    if [[ -d /data/rm-android-diag ]]; then
+        { echo "=== $(date -u +%FT%TZ) /proc/cgroups ==="; cat /proc/cgroups
+          echo "=== cgroup mounts ==="; grep cgroup /proc/mounts
+        } >> /data/rm-android-diag/cgroups.txt 2>/dev/null || true
+    fi
+
+    modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null || true
+    modprobe fuse 2>/dev/null || true
+    # The target HWC returns real sync_file release fences while displayd owns a
+    # direct DMA-BUF. The dedicated module signals every outstanding fence on
+    # controller close, which makes a composer or broker crash fail open rather
+    # than deadlocking SurfaceFlinger. This is a hard hardware-path gate.
+    if ! grep -q '^rm_sync_fence ' /proc/modules; then
+        modprobe rm_sync_fence || {
+            echo "Required display fence provider failed to load" >&2
+            exit 1
+        }
+    fi
+    [[ -c /dev/rm-sync-fence ]] || {
+        echo "Required display fence device is missing" >&2
+        exit 1
+    }
+    # The HWC 2.1 service runs as AID_SYSTEM with AID_GRAPHICS as its primary
+    # group (the init `group graphics drmrpc` directive replaces, rather than
+    # supplements, the user's default group). Give the controller to graphics
+    # or the composer process cannot open it even though the OCI cgroup allows
+    # misc major 10.
+    chown 0:1003 /dev/rm-sync-fence
+    chmod 0660 /dev/rm-sync-fence
+    # Etnaviv is an optional, late-loaded accelerator. The gate verifies that
+    # imx-drm already owns card0 and displayd survived probe, then creates a
+    # curated bind source containing only the etnaviv render node. Any ordinary
+    # probe failure is recorded and fails this preparation step, so runc can
+    # never start an accidentally software-rendered Android session. ANGLE is
+    # available only when software mode was selected explicitly in device.env.
+    [[ -x "$gpu_prepare" ]] || { echo "Missing GPU runtime gate: $gpu_prepare" >&2; exit 1; }
+    RM_ANDROID_GPU_MODE="$RM_ANDROID_GPU_MODE" "$gpu_prepare" start
+
+    # gpu-prepare has now proved whether the running exporter implements
+    # fence-ordered DMA-BUF cache maintenance. Use cacheable native client
+    # targets only behind that live capability gate; `1` is an assertion, not
+    # an unsafe force switch. The default `auto` therefore keeps ferrari_gbm on
+    # the supported hardware kernel and falls back conservatively elsewhere.
+    cache_sync_file=/sys/module/etnaviv/parameters/dmabuf_cache_sync
+    cache_policy="${RM_ANDROID_CACHED_CLIENT_TARGET:-auto}"
+    cache_sync=
+    if [[ -r "$cache_sync_file" ]]; then
+        read -r cache_sync < "$cache_sync_file" || true
+    fi
+    case "$cache_policy:$cache_sync" in
+        auto:Y|auto:y|auto:1|1:Y|1:y|1:1)
+            ;;
+        1:*)
+            echo "Cached client targets requested without DMA-BUF cache synchronization" >&2
+            exit 1
+            ;;
+        *)
+            sed -i 's/setprop ro.hardware.gralloc ferrari_gbm/setprop ro.hardware.gralloc gbm/' \
+                "$state_root/rootfs/vendor/bin/gpu_config.sh"
+            ;;
+    esac
+    # Android netd creates an NFLOG listener during startup.  Without the
+    # netfilter netlink transport and log target it exits before publishing
+    # INetd, and its init onrestart action takes zygote down with it.
+    for module in nfnetlink nfnetlink_log; do
+        modprobe "$module" || {
+            echo "Required Android networking module failed to load: $module" >&2
+            exit 1
+        }
+    done
+    # These are the legacy misc (major 10) binder devices, which the container's
+    # device cgroup already allows.  The kernel only registers them while
+    # CONFIG_ANDROID_BINDERFS is off; see kernel/ferrari-android.fragment.
+    for binder in /dev/binder /dev/hwbinder /dev/vndbinder; do
+        [[ -c "$binder" ]] || { echo "Required Binder device is missing: $binder" >&2; exit 1; }
+        # These nodes are bind-mounted into the container from the host, where
+        # the kernel creates them 0600 root:root.  On a real Android boot
+        # ueventd.rc gives them 0666; without that every non-root binder client
+        # -- servicemanager and hwservicemanager run as AID_SYSTEM (1000) --
+        # aborts on open, which crash-loops the whole framework.
+        chmod 0666 "$binder"
+    done
+    [[ -c /dev/fuse ]] || { echo "Required Android storage device is missing: /dev/fuse" >&2; exit 1; }
+    [[ -c /dev/remarkable-marker && -c /dev/remarkable-touch &&
+       -c /dev/remarkable-hall ]] || {
+        echo "Stable marker/touch/hall device links are missing" >&2
+        exit 1
+    }
+    # Android's AID_INPUT is numeric group 1004. These devtmpfs permissions
+    # live only for this boot; stock udev recreates its normal ownership when
+    # the untouched fallback/recovery slot is started.
+    for input_device in /dev/remarkable-marker /dev/remarkable-touch \
+                        /dev/remarkable-hall; do
+        chown 0:1004 "$(readlink -f "$input_device")"
+        chmod 0660 "$(readlink -f "$input_device")"
+    done
+
+    # Render an exact device-cgroup allowlist only after Binder, fence, input,
+    # DMA heap and the optional GPU node have all been validated. The runtime
+    # bundle is host-only and mode 0700. Android receives only the separate
+    # guest_run_root bind and therefore cannot alter this policy for a later
+    # restart.
+    boot_state_dir="${RM_ROOT_STATE_SYSFS%/*}"
+    # shellcheck disable=SC2153  # Values are sourced from device.env above.
+    RM_ANDROID_GPU_MODE="$RM_ANDROID_GPU_MODE" \
+        RM_ANDROID_WIDTH="$RM_ANDROID_WIDTH" \
+        RM_ANDROID_HEIGHT="$RM_ANDROID_HEIGHT" \
+        RM_ANDROID_DPI="$RM_ANDROID_DPI" \
+        RM_ANDROID_FPS="$RM_ANDROID_FPS" \
+        RM_OCI_BOOT_STATE_SYSFS_DIR="$boot_state_dir" \
+        RM_OCI_POLICY_TEMPLATE="$oci_policy_template" \
+        "$oci_device_policy"
+
+    # Turn the Elan controller's firmware palm rejection off by default. It
+    # classifies a soft, broad fingertip as a palm and then drops the contact
+    # outright, which is what made light taps need a hard press (Android itself
+    # has no pressure threshold; the panel reports no pressure at all). The
+    # E-Ink Center turns it back on per app for pen work. Best effort: the
+    # attribute only exists on kernels carrying the Elan KTF driver.
+    for palm_reject in \
+        /sys/devices/platform/soc@0/30800000.bus/30800000.spba-bus/30830000.spi/spi_master/spi1/spi1.1/elants_ktf/palm_reject \
+        /sys/devices/platform/soc@0/44000000.bus/44360000.spi/spi_master/spi0/spi0.0/elants_ktf/palm_reject; do
+        if [[ -w "$palm_reject" ]]; then
+            printf '0\n' > "$palm_reject" || true
+            break
+        fi
+    done
+
+    # Kernel memory watermarks belong to the host, and have to be re-asserted
+    # here because the guest cannot be trusted not to move them. Android's
+    # init remounts /proc inside the container, which shadows the read-only
+    # /proc/sys bind runc sets up, so a guest write lands on this
+    # kernel; and AOSP's extra_free_kbytes.sh adds to whatever it finds rather
+    # than setting a value, so every container restart ratcheted this upward
+    # and nothing ever brought it back down. It reached 2680 - the kernel
+    # holding 27% of RAM permanently free, reclaiming to keep it there, with
+    # PSI memory stalls at 40-49% and lmkd killing foreground apps. The
+    # overlay neuters that script; this is the belt to its braces, and it also
+    # heals a device that already climbed.
+    # The kernel default. Measured on this device: at 10 the memory PSI "full"
+    # stall settles to 0.13%, against 49% at 2680.
+    if [[ -w /proc/sys/vm/watermark_scale_factor ]]; then
+        printf '10\n' > /proc/sys/vm/watermark_scale_factor || true
+    fi
+
+    # Reclaim tuning for the Android session. These are host-global knobs, so the
+    # switch back to xochitl restores the stock values (sessiond, to-stock path).
+    # THP "always" drove constant compaction on this device - thousands of THP
+    # allocation fallbacks and visible kcompactd CPU during app launches;
+    # "madvise" keeps huge pages only where a process asks for them. page-cluster
+    # 0 stops swap-in read-ahead turning every fault into eight, which is pure
+    # waste for a container whose swap lives in zram.
+    if [[ -w /sys/kernel/mm/transparent_hugepage/enabled ]]; then
+        printf 'madvise\n' > /sys/kernel/mm/transparent_hugepage/enabled || true
+    fi
+    if [[ -w /proc/sys/vm/page-cluster ]]; then
+        printf '0\n' > /proc/sys/vm/page-cluster || true
+    fi
+
+    # Memory guard (docs/PERFORMANCE.md). Runs beside the
+    # container as a transient unit so it always matches this
+    # script: it reserves memory for the host and keeps user apps, not the
+    # system UI, as the first thing the kernel reclaims. See memguard().
+    systemctl stop rm-android-memguard.service 2>/dev/null || true
+    systemd-run --quiet --unit=rm-android-memguard --collect \
+        --property=KillMode=process "$0" memguard || \
+        echo "Could not start the memory guard" >&2
+
+    if ! "$ip_bin" netns list | grep -q "^${network_namespace}\b"; then
+        "$ip_bin" netns add "$network_namespace"
+    fi
+    if ! "$ip_bin" link show "$host_interface" >/dev/null 2>&1; then
+        "$ip_bin" -n "$network_namespace" link delete "$guest_interface" 2>/dev/null || true
+        "$ip_bin" link add "$host_interface" type veth peer name "$peer_interface"
+        "$ip_bin" link set "$peer_interface" netns "$network_namespace"
+        "$ip_bin" -n "$network_namespace" link set "$peer_interface" name "$guest_interface"
+    fi
+    "$ip_bin" address replace "$RM_ANDROID_HOST_ADDRESS" dev "$host_interface"
+    "$ip_bin" link set "$host_interface" up
+    # Android needs forwarded Internet traffic, never access to services in the
+    # stock host namespace. Drop host-destined traffic at the veth boundary;
+    # Unix broker sockets are the sole guest-to-host control plane.
+    iptables -C INPUT -i "$host_interface" -j DROP 2>/dev/null || \
+        iptables -I INPUT 1 -i "$host_interface" -j DROP
+    ipv6_disable="/proc/sys/net/ipv6/conf/$host_interface/disable_ipv6"
+    if [[ -e "$ipv6_disable" ]]; then
+        sysctl -q -w "net.ipv6.conf.$host_interface.disable_ipv6=1"
+        [[ "$(cat "$ipv6_disable")" == 1 ]] || {
+            echo "Could not disable IPv6 on the Android host veth" >&2
+            exit 1
+        }
+    fi
+    "$ip_bin" -n "$network_namespace" link set lo up
+    "$ip_bin" -n "$network_namespace" address replace "$RM_ANDROID_GUEST_ADDRESS" dev "$guest_interface"
+    "$ip_bin" -n "$network_namespace" link set "$guest_interface" up
+    "$ip_bin" -n "$network_namespace" route replace default via "$RM_ANDROID_GATEWAY"
+    sysctl -q -w net.ipv4.ip_forward=1
+    configure_guest_firewall
+}
+
+# Guest memory is split into cgroups the guest creates itself: system_server in
+# /system, every app (including SurfaceFlinger, SystemUI and the launchers) in
+# /apps/uid_<uid>. Those per-uid groups carry CPU pages, but this 5.7 kernel
+# does not reliably charge all etnaviv GEM pages to the allocating memcg. Soft
+# limits therefore remain the first line of defence, while host-global
+# MemAvailable and memory PSI provide the missing pressure signal.
+
+memguard_android_exec() {
+    # A wedged guest is exactly when the host guard must remain alive. Bound
+    # every runc query without depending on a timeout binary absent from stock.
+    local output command_pid attempt status=124
+    mkdir -p "$run_root"
+    output="$(mktemp "$run_root/memguard-exec.XXXXXX")" || return 1
+    runc exec rm-android "$@" > "$output" 2>/dev/null &
+    command_pid=$!
+    for ((attempt=0; attempt<25; ++attempt)); do
+        if ! kill -0 "$command_pid" 2>/dev/null; then
+            if wait "$command_pid"; then status=0; else status=$?; fi
+            cat "$output"
+            rm -f "$output"
+            return "$status"
+        fi
+        sleep 0.2
+    done
+    kill -TERM "$command_pid" 2>/dev/null || true
+    wait "$command_pid" 2>/dev/null || true
+    rm -f "$output"
+    return 124
+}
+
+memguard_third_party_packages=" "
+memguard_third_party_uids=" "
+
+memguard_refresh_third_party() {
+    local listing line package uid
+    if ! listing="$(memguard_android_exec /system/bin/pm list packages -3 -U)"; then
+        return 1
+    fi
+    memguard_third_party_packages=" "
+    memguard_third_party_uids=" "
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^package:([A-Za-z0-9._]+)[[:space:]]+uid:([0-9]+)$ ]]; then
+            package="${BASH_REMATCH[1]}"
+            uid="${BASH_REMATCH[2]}"
+            memguard_third_party_packages+="$package "
+            [[ "$memguard_third_party_uids" == *" $uid "* ]] || \
+                memguard_third_party_uids+="$uid "
+        fi
+    done <<< "$listing"
+    [[ "$memguard_third_party_packages" != " " ]]
+}
+
+memguard_cached_candidates() {
+    local lru line index process package pid
+    lru="$(memguard_android_exec /system/bin/dumpsys activity lru)" || return 1
+    while IFS= read -r line; do
+        # dumpsys labels only ActivityManager's genuinely cached processes
+        # `cch*`. It excludes visible, foreground-service, home, persistent and
+        # perceptible processes before our package filter is even consulted.
+        if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*([0-9]+):[[:space:]]+cch[^[:space:]]*[[:space:]].*[[:space:]]([0-9]+):([A-Za-z0-9._:]+)/ ]]; then
+            index="${BASH_REMATCH[1]}"
+            pid="${BASH_REMATCH[2]}"
+            process="${BASH_REMATCH[3]}"
+            package="${process%%:*}"
+            [[ "$memguard_third_party_packages" == *" $package "* ]] || continue
+            printf '%s %s %s %s\n' "$index" "$pid" "$process" "$package"
+        fi
+    done <<< "$lru"
+}
+
+memguard_trim_cached() {
+    local candidates="$1" process trimmed=" " count=0
+    while read -r _index _pid process _package; do
+        [[ -n "${process:-}" && "$trimmed" != *" $process "* ]] || continue
+        if [[ "${RM_ANDROID_MEMGUARD_DRY_RUN:-0}" == 1 ]]; then
+            echo "memguard: would trim cached process $process" >&2
+        elif memguard_android_exec /system/bin/am send-trim-memory --user 0 \
+                "$process" COMPLETE >/dev/null; then
+            echo "memguard: trimmed cached process $process" >&2
+        else
+            continue
+        fi
+        trimmed+="$process "
+        count=$((count + 1))
+    done <<< "$candidates"
+    (( count > 0 ))
+}
+
+memguard_evict_oldest_cached() {
+    local candidates="$1" index package oldest_index=2147483647 oldest=""
+    while read -r index _pid _process package; do
+        [[ "$index" =~ ^[0-9]+$ && "$package" =~ ^[A-Za-z0-9._]+$ ]] || continue
+        if (( index < oldest_index )); then
+            oldest_index=$index
+            oldest=$package
+        fi
+    done <<< "$candidates"
+    [[ -n "$oldest" ]] || return 1
+    if [[ "${RM_ANDROID_MEMGUARD_DRY_RUN:-0}" == 1 ]]; then
+        echo "memguard: would evict oldest cached package $oldest" >&2
+        return 0
+    fi
+    # ActivityManager's `kill` rechecks importance and refuses to kill a
+    # process that became visible after the LRU snapshot. Unlike force-stop it
+    # does not leave the package disabled or suppress its normal relaunch.
+    if memguard_android_exec /system/bin/am kill --user 0 "$oldest" >/dev/null; then
+        echo "memguard: evicted oldest cached package $oldest" >&2
+        return 0
+    fi
+    return 1
+}
+
+memguard_mem_available_kb() {
+    awk '$1 == "MemAvailable:" { print $2; found=1; exit } END { if (!found) exit 1 }' \
+        /proc/meminfo
+}
+
+memguard_psi_full_milli() {
+    awk '
+        $1 == "full" {
+            for (i = 2; i <= NF; ++i) {
+                if ($i ~ /^avg10=/) {
+                    split($i, pair, "=")
+                    printf "%d\n", pair[2] * 1000
+                    found=1
+                    exit
+                }
+            }
+        }
+        END { if (!found) exit 1 }
+    ' /proc/pressure/memory
+}
+
+memguard_apply_reclaim_priority() {
+    local cg="$1" app_soft="$2" app_swappiness="$3"
+    local dir uid current
+    for dir in "$cg"/apps/uid_*; do
+        [[ -d "$dir" ]] || continue
+        uid="${dir##*/uid_}"
+        [[ "$uid" =~ ^[0-9]+$ && "$memguard_third_party_uids" == *" $uid "* ]] || continue
+        read -r current < "$dir/memory.soft_limit_in_bytes" 2>/dev/null || current=""
+        [[ "$current" == "$app_soft" ]] || \
+            printf '%s\n' "$app_soft" > "$dir/memory.soft_limit_in_bytes" 2>/dev/null || true
+        read -r current < "$dir/memory.swappiness" 2>/dev/null || current=""
+        [[ "$current" == "$app_swappiness" ]] || \
+            printf '%s\n' "$app_swappiness" > "$dir/memory.swappiness" 2>/dev/null || true
+    done
+}
+
+memguard_status() {
+    local available psi candidates
+    available="$(memguard_mem_available_kb 2>/dev/null || echo unknown)"
+    psi="$(memguard_psi_full_milli 2>/dev/null || echo unknown)"
+    memguard_refresh_third_party >/dev/null 2>&1 || true
+    candidates="$(memguard_cached_candidates 2>/dev/null || true)"
+    printf 'MemAvailable_kB=%s psi_full_avg10_milli=%s\n' "$available" "$psi"
+    if [[ -n "$candidates" ]]; then
+        printf 'cached-third-party (lru pid process package):\n%s\n' "$candidates"
+    else
+        echo 'cached-third-party: none'
+    fi
+}
+
+memguard() {
+    # The guest's per-app memory cgroups only exist with a v1 memory controller
+    # (stock up to 3.28): their appearance marks a started framework and they
+    # take the per-app reclaim priority below. The unified hierarchy has no such
+    # groups, so the container's own cgroup marks its lifetime there and the
+    # guard runs on the host-global pressure signals alone.
+    local cg=/sys/fs/cgroup/memory/system.slice/rm-android-container.service/rm-android
+    local alive="$cg/apps" layout=per-app
+    if host_cgroups_unified; then
+        cg="$unified_container_cgroup"
+        alive="$cg"
+        layout=unified
+    fi
+    local app_soft=$((256 * 1024 * 1024))
+    local app_swappiness=60
+    local available_enter=${RM_ANDROID_MEMGUARD_AVAILABLE_ENTER_KB:-327680}
+    local available_recover=${RM_ANDROID_MEMGUARD_AVAILABLE_RECOVER_KB:-458752}
+    local psi_enter=${RM_ANDROID_MEMGUARD_PSI_ENTER_MILLI:-1000}
+    local psi_recover=${RM_ANDROID_MEMGUARD_PSI_RECOVER_MILLI:-500}
+    local waited=0 refreshed=0 psi_streak=0 bad_streak=0 recover_streak=0 value
+    local active=0 last_trim=0 last_kill=0
+
+    for value in "$available_enter" "$available_recover" "$psi_enter" "$psi_recover"; do
+        [[ "$value" =~ ^[0-9]+$ ]] || {
+            echo "memguard: invalid pressure threshold" >&2
+            exit 2
+        }
+    done
+    while [[ ! -d "$alive" ]]; do
+        sleep 1
+        waited=$((waited + 1))
+        [[ "$waited" -lt 300 ]] || { echo "memguard: container cgroup never appeared" >&2; exit 0; }
+    done
+    if [[ "$layout" == unified ]]; then
+        echo "memguard: pressure mode (unified cgroups, no per-app reclaim priority; enter $((available_enter / 1024)) MiB or PSI $psi_enter milli)"
+    else
+        echo "memguard: pressure mode (soft $((app_soft / 1048576)) MiB, swappiness $app_swappiness; enter $((available_enter / 1024)) MiB or PSI $psi_enter milli)"
+    fi
+
+    while [[ -d "$alive" ]]; do
+        local now available psi low_memory pressure_signal candidates
+        now=$(date +%s)
+        if (( now - refreshed >= 30 )) || [[ "$memguard_third_party_packages" == " " ]]; then
+            if memguard_refresh_third_party; then refreshed=$now; fi
+        fi
+        [[ "$layout" == unified ]] ||
+            memguard_apply_reclaim_priority "$cg" "$app_soft" "$app_swappiness"
+
+        available="$(memguard_mem_available_kb 2>/dev/null || true)"
+        psi="$(memguard_psi_full_milli 2>/dev/null || true)"
+        if [[ ! "$available" =~ ^[0-9]+$ ]]; then
+            sleep 2
+            continue
+        fi
+        [[ "$psi" =~ ^[0-9]+$ ]] || psi=0
+        low_memory=0
+        (( available <= available_enter )) && low_memory=1
+        if (( psi >= psi_enter )); then
+            psi_streak=$((psi_streak + 1))
+        else
+            psi_streak=0
+        fi
+        pressure_signal=0
+        (( low_memory || psi_streak >= 3 )) && pressure_signal=1
+
+        if (( pressure_signal )); then
+            active=1
+            bad_streak=$((bad_streak + 1))
+            recover_streak=0
+        elif (( available >= available_recover && psi <= psi_recover )); then
+            recover_streak=$((recover_streak + 1))
+            bad_streak=0
+            if (( recover_streak >= 3 )); then
+                active=0
+                last_trim=0
+                last_kill=0
+            fi
+        else
+            bad_streak=0
+            recover_streak=0
+        fi
+
+        if (( active && pressure_signal )); then
+            candidates="$(memguard_cached_candidates 2>/dev/null || true)"
+            if [[ -n "$candidates" ]] && (( last_trim == 0 || now - last_trim >= 15 )); then
+                if memguard_trim_cached "$candidates"; then last_trim=$now; fi
+            fi
+            # Trimming gets two complete samples to release memory first. Only
+            # persistent pressure discards one cached app, at most every 30 s.
+            if [[ -n "$candidates" ]] && (( bad_streak >= 3 &&
+                  (last_kill == 0 || now - last_kill >= 30) )); then
+                if memguard_evict_oldest_cached "$candidates"; then last_kill=$now; fi
+            fi
+        fi
+        sleep 2
+    done
+}
+
+stop() {
+    systemctl stop rm-android-memguard.service 2>/dev/null || true
+    if [[ -x "$gpu_prepare" ]]; then
+        RM_ANDROID_GPU_MODE="$RM_ANDROID_GPU_MODE" "$gpu_prepare" stop || true
+    fi
+    remove_guest_firewall
+    iptables -D INPUT -i "$host_interface" -j DROP 2>/dev/null || true
+    "$ip_bin" link delete "$host_interface" 2>/dev/null || true
+    "$ip_bin" netns delete "$network_namespace" 2>/dev/null || true
+    is_mounted "$state_root/rootfs" && umount "$state_root/rootfs"
+    is_mounted "$state_root/volatile" && umount "$state_root/volatile"
+    is_mounted "$state_root/data" && umount "$state_root/data"
+    is_mounted "$state_root/custom" && umount "$state_root/custom"
+    is_mounted "$state_root/lower" && umount "$state_root/lower"
+    rm -rf -- "$private_run_root"
+    for input_device in /dev/remarkable-marker /dev/remarkable-touch \
+                        /dev/remarkable-hall; do
+        if [[ -c "$input_device" ]]; then
+            chown 0:0 "$(readlink -f "$input_device")"
+            chmod 0600 "$(readlink -f "$input_device")"
+        fi
+    done
+}
+
+case "${1:-}" in
+    start|stop|stage)
+        acquire_runtime_lock
+        "${1}" ;;
+    memguard) memguard ;;
+    memguard-status) memguard_status ;;
+    *) echo "usage: runtime-prepare start|stop|stage|memguard|memguard-status" >&2; exit 2 ;;
+esac

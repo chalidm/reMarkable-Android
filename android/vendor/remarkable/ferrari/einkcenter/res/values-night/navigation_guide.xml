@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="guide_paper">#000000</color>
+    <color name="guide_ink">#FFFFFF</color>
+</resources>

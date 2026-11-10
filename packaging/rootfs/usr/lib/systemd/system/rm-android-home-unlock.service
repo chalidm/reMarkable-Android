@@ -1,0 +1,37 @@
+[Unit]
+Description=Unlock encrypted home through the stock passcode UI before Android
+# Must run before /home exists. In particular: NO After=home.mount,
+# RequiresMountsFor=/home, or Before=basic.target. Stock starts homecryptor
+# from basic.target (3.28) or from local-fs.target ordered before home.mount
+# (3.29); this unit keeps the ordering of stock xochitl.service, which is the
+# same on both and is what unlocks /home in a stock session.
+DefaultDependencies=no
+After=data.mount dbus.socket
+Requires=dbus.socket
+Wants=homecryptor.service home.mount
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/rm-android-home-unlock
+ExecStopPost=/usr/sbin/rm-android-home-unlock --cleanup
+# Entering the stock passcode must never race a boot timeout or reboot timer.
+TimeoutStartSec=infinity
+TimeoutStopSec=30
+RuntimeDirectory=rm-android-unlock
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=full
+# Neither the coordinator nor its sandbox may require an unlocked /home.
+# The shared /tmp is intentional: only after a verified UI stop can we remove
+# the vendor panel lock, exactly as the existing session broker does.
+PrivateTmp=no
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_KILL
+
+[Install]
+WantedBy=multi-user.target

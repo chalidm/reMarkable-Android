@@ -1,0 +1,353 @@
+diff --git a/lmkd.cpp b/lmkd.cpp
+index 6405187..af6f385 100644
+--- a/lmkd.cpp
++++ b/lmkd.cpp
+@@ -158,6 +158,14 @@ static inline void trace_kill_end() {}
+ /* ro.lmk.psi_complete_stall_ms property defaults */
+ #define DEF_COMPLETE_STALL 700
+ 
++/* Container memsw guard defaults. One kill needs time to exit and return pages; without a
++ * separate cadence lmkd's 10 ms pressure polling can repeatedly select victims while usage is
++ * still accounting the first one. */
++#define DEF_CGROUP_MEMSW_RECOVERY_PERCENTAGE 85
++#define DEF_CGROUP_MEMSW_KILL_INTERVAL_MS 1000
++#define DEF_CGROUP_MEMSW_KILL_BACKOFF_MAX_MS 8000
++#define DEF_CGROUP_MEMSW_SAMPLE_INTERVAL_MS 100
++
+ #define LMKD_REINIT_PROP "lmkd.reinit"
+ 
+ #define WATCHDOG_TIMEOUT_SEC 2
+@@ -2555,6 +2563,34 @@ static int calc_swap_utilization(union meminfo *mi) {
+     return total_swappable > 0 ? (swap_used * 100) / total_swappable : 0;
+ }
+ 
++/*
++ * Container cgroup memory+swap guard. lmkd reads host-global /proc for memory and
++ * PSI, so inside a memory-capped container it cannot see that the container's own
++ * cgroup is full: the host still shows free RAM while the kernel is about to fail
++ * the foreground app's allocations. These hold the resolved cgroup memsw limit and
++ * the last sampled usage; init and sampling are defined below (after
++ * GetCgroupAttributePath). cgroup_memsw_kill_pct comes from
++ * ro.lmk.cgroup_memsw_kill_percentage (0 disables the guard).
++ */
++static int cgroup_memsw_kill_pct = 0;
++static int cgroup_memsw_recovery_pct = 0;
++static int cgroup_memsw_kill_interval_ms = DEF_CGROUP_MEMSW_KILL_INTERVAL_MS;
++static int cgroup_memsw_kill_backoff_max_ms = DEF_CGROUP_MEMSW_KILL_BACKOFF_MAX_MS;
++static int cgroup_memsw_sample_interval_ms = DEF_CGROUP_MEMSW_SAMPLE_INTERVAL_MS;
++static int64_t cgroup_memsw_limit = 0;
++static std::string cgroup_memsw_usage_path;
++/* Set only on a cgroup v2 host, where swap is accounted in a separate file. */
++static std::string cgroup_memsw_swap_usage_path;
++static int64_t cgroup_memsw_last_usage = 0;
++static int64_t cgroup_memsw_last_pct = 0;
++static bool cgroup_memsw_pressure_active = false;
++static bool cgroup_memsw_have_sample = false;
++static struct timespec cgroup_memsw_last_sample_tm;
++static struct timespec cgroup_memsw_last_attempt_tm;
++static int cgroup_memsw_current_backoff_ms = DEF_CGROUP_MEMSW_KILL_INTERVAL_MS;
++static bool cgroup_memsw_near_limit(struct timespec *curr_tm);
++static void cgroup_memsw_note_kill_result(bool killed, struct timespec *curr_tm);
++
+ static void mp_event_psi(int data, uint32_t events, struct polling_params *poll_params) {
+     enum reclaim_state {
+         NO_RECLAIM = 0,
+@@ -2595,6 +2631,8 @@ static void mp_event_psi(int data, uint32_t events, struct polling_params *poll_
+     long since_thrashing_reset_ms;
+     int64_t workingset_refault_file;
+     bool critical_stall = false;
++    bool cgroup_guard_due = false;
++    bool cgroup_guard_triggered = false;
+ 
+     if (clock_gettime(CLOCK_MONOTONIC_COARSE, &curr_tm) != 0) {
+         ALOGE("Failed to get current time");
+@@ -2627,6 +2665,9 @@ static void mp_event_psi(int data, uint32_t events, struct polling_params *poll_
+         ALOGE("Failed to parse meminfo!");
+         return;
+     }
++    // The cgroup can be full while host-global reclaim counters are quiet. Sample before the
++    // stock early-out so a due container trim is itself sufficient reason to keep evaluating.
++    cgroup_guard_due = cgroup_memsw_near_limit(&curr_tm);
+ 
+     /* Reset states after process got killed */
+     if (killing) {
+@@ -2655,7 +2696,7 @@ static void mp_event_psi(int data, uint32_t events, struct polling_params *poll_
+     } else if (vs.field.pgscan_kswapd > init_pgscan_kswapd) {
+         init_pgscan_kswapd = vs.field.pgscan_kswapd;
+         reclaim = KSWAPD_RECLAIM;
+-    } else if (workingset_refault_file == prev_workingset_refault) {
++    } else if (workingset_refault_file == prev_workingset_refault && !cgroup_guard_due) {
+         /*
+          * Device is not thrashing and not reclaiming, bail out early until we see these stats
+          * changing
+@@ -2750,6 +2791,23 @@ static void mp_event_psi(int data, uint32_t events, struct polling_params *poll_
+          */
+         kill_reason = NOT_RESPONDING;
+         strncpy(kill_desc, "device is not responding", sizeof(kill_desc));
++    } else if (cgroup_guard_due) {
++        /*
++         * The container's own memory+swap cgroup is at its cap. lmkd's meminfo and
++         * PSI are the host's, which stay calm while this cgroup is full and the
++         * kernel is about to start failing allocations - which ends in a late
++         * foreground "device is not responding" kill. Trim the heaviest
++         * killable app now; min_score_adj below keeps foreground and perceptible
++         * apps safe unless the host is itself stalled (see the kill gate), so
++         * background apps are freed first to keep the foreground alive.
++         */
++        kill_reason = NOT_RESPONDING;
++        snprintf(kill_desc, sizeof(kill_desc),
++            "container cgroup at %" PRId64 "%% of its memsw cap (%" PRId64
++            " MB / %" PRId64 " MB)", cgroup_memsw_last_pct,
++            cgroup_memsw_last_usage >> 20, cgroup_memsw_limit >> 20);
++        min_score_adj = PERCEPTIBLE_APP_ADJ + 1;
++        cgroup_guard_triggered = true;
+     } else if (swap_is_low && thrashing > thrashing_limit_pct) {
+         /* Page cache is thrashing while swap is low */
+         kill_reason = LOW_SWAP_AND_THRASHING;
+@@ -2835,6 +2893,9 @@ static void mp_event_psi(int data, uint32_t events, struct polling_params *poll_
+         psi_parse_io(&psi_data);
+         psi_parse_cpu(&psi_data);
+         int pages_freed = find_and_kill_process(min_score_adj, &ki, &mi, &wi, &curr_tm, &psi_data);
++        if (cgroup_guard_triggered) {
++            cgroup_memsw_note_kill_result(pages_freed > 0, &curr_tm);
++        }
+         if (pages_freed > 0) {
+             killing = true;
+             max_thrashing = 0;
+@@ -2884,6 +2945,152 @@ static std::string GetCgroupAttributePath(const char* attr) {
+     return path;
+ }
+ 
++/* Read a single integer from a small sysfs/cgroup file. Opens and closes each
++ * call; these files are tiny and only read while lmkd is handling a pressure
++ * event. Returns -1 if the file is missing or unparsable. */
++static int64_t read_int64_file(const char* path) {
++    int fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return -1;
++    }
++    char buf[32];
++    ssize_t len = read(fd, buf, sizeof(buf) - 1);
++    close(fd);
++    if (len <= 0) {
++        return -1;
++    }
++    buf[len] = '\0';
++    int64_t val;
++    return parse_int64(buf, &val) ? val : -1;
++}
++
++/*
++ * Resolve the container's own memory cgroup and its memory+swap cap once. Reuse
++ * the attribute path lmkd already reads for memcg usage (MemAndSwapUsage); on
++ * this container it resolves to the guest's own memory cgroup, and the limit file
++ * sits beside the usage file. Arm the guard only when a real cap is present: an
++ * unlimited memsw reads back as ~LLONG_MAX (page-rounded) and an unreadable file
++ * returns -1, and in either case the guard stays off so lmkd behaves exactly like
++ * stock.
++ */
++static void init_cgroup_memsw() {
++    std::string usage_path = GetCgroupAttributePath("MemAndSwapUsage");
++    size_t slash = usage_path.rfind('/');
++    if (!usage_path.empty() && slash != std::string::npos) {
++        std::string limit_path = usage_path.substr(0, slash) + "/memory.memsw.limit_in_bytes";
++        int64_t limit = read_int64_file(limit_path.c_str());
++        if (limit > 0 && limit < ((int64_t)1 << 62)) {
++            cgroup_memsw_limit = limit;
++            cgroup_memsw_usage_path = usage_path;
++            ALOGI("lmkd: cgroup memsw guard armed at %" PRId64 " MB (%s)",
++                  cgroup_memsw_limit >> 20, cgroup_memsw_usage_path.c_str());
++            return;
++        }
++    }
++
++    /*
++     * cgroup v2 host: there is no memory controller to mount as v1, so the
++     * attribute above does not resolve. The container's cap is then visible at
++     * the root of this cgroup namespace as memory.max plus memory.swap.max, and
++     * usage as memory.current plus memory.swap.current. An unlimited value reads
++     * "max", which does not parse, so the guard again stays off without a cap.
++     */
++    static const char kUnifiedMax[] = "/sys/fs/cgroup/memory.max";
++    static const char kUnifiedSwapMax[] = "/sys/fs/cgroup/memory.swap.max";
++    static const char kUnifiedUsage[] = "/sys/fs/cgroup/memory.current";
++    static const char kUnifiedSwapUsage[] = "/sys/fs/cgroup/memory.swap.current";
++    int64_t memory_max = read_int64_file(kUnifiedMax);
++    int64_t swap_max = read_int64_file(kUnifiedSwapMax);
++    if (memory_max <= 0 || memory_max >= ((int64_t)1 << 61) ||
++        swap_max < 0 || swap_max >= ((int64_t)1 << 61) ||
++        read_int64_file(kUnifiedUsage) < 0 || read_int64_file(kUnifiedSwapUsage) < 0) {
++        return;
++    }
++
++    cgroup_memsw_limit = memory_max + swap_max;
++    cgroup_memsw_usage_path = kUnifiedUsage;
++    cgroup_memsw_swap_usage_path = kUnifiedSwapUsage;
++    ALOGI("lmkd: cgroup memsw guard armed at %" PRId64 " MB (%s + %s)",
++          cgroup_memsw_limit >> 20, kUnifiedMax, kUnifiedSwapMax);
++}
++
++/*
++ * True when the container cgroup is at or above pct% of its memsw cap. Resolves
++ * the cgroup lazily on first use; a pct of 0, or a container without a real cap,
++ * disables it.
++ */
++static bool cgroup_memsw_near_limit(struct timespec *curr_tm) {
++    static bool inited = false;
++
++    if (cgroup_memsw_kill_pct <= 0) {
++        return false;
++    }
++    if (!inited) {
++        init_cgroup_memsw();
++        inited = true;
++    }
++    if (cgroup_memsw_limit <= 0) {
++        return false;
++    }
++
++    if (!cgroup_memsw_have_sample ||
++        get_time_diff_ms(&cgroup_memsw_last_sample_tm, curr_tm) >=
++            cgroup_memsw_sample_interval_ms) {
++        // Charge failed reads to the same sample cadence. A temporarily missing cgroup file must
++        // not turn a PSI polling burst into a tight open/read failure loop.
++        cgroup_memsw_last_sample_tm = *curr_tm;
++        cgroup_memsw_have_sample = true;
++        int64_t usage = read_int64_file(cgroup_memsw_usage_path.c_str());
++        if (usage >= 0 && !cgroup_memsw_swap_usage_path.empty()) {
++            int64_t swap_usage = read_int64_file(cgroup_memsw_swap_usage_path.c_str());
++            usage = swap_usage < 0 ? -1 : usage + swap_usage;
++        }
++        if (usage < 0) {
++            return false;
++        }
++        cgroup_memsw_last_usage = usage;
++        cgroup_memsw_last_pct = usage * 100 / cgroup_memsw_limit;
++
++        if (!cgroup_memsw_pressure_active &&
++            cgroup_memsw_last_pct >= cgroup_memsw_kill_pct) {
++            cgroup_memsw_pressure_active = true;
++            cgroup_memsw_current_backoff_ms = cgroup_memsw_kill_interval_ms;
++            memset(&cgroup_memsw_last_attempt_tm, 0, sizeof(cgroup_memsw_last_attempt_tm));
++            ALOGI("lmkd: cgroup memsw pressure entered at %" PRId64 "%%",
++                  cgroup_memsw_last_pct);
++        } else if (cgroup_memsw_pressure_active &&
++                   cgroup_memsw_last_pct <= cgroup_memsw_recovery_pct) {
++            cgroup_memsw_pressure_active = false;
++            cgroup_memsw_current_backoff_ms = cgroup_memsw_kill_interval_ms;
++            memset(&cgroup_memsw_last_attempt_tm, 0, sizeof(cgroup_memsw_last_attempt_tm));
++            ALOGI("lmkd: cgroup memsw pressure recovered at %" PRId64 "%%",
++                  cgroup_memsw_last_pct);
++        }
++    }
++
++    if (!cgroup_memsw_pressure_active) {
++        return false;
++    }
++    if (cgroup_memsw_last_attempt_tm.tv_sec != 0 &&
++        get_time_diff_ms(&cgroup_memsw_last_attempt_tm, curr_tm) <
++            cgroup_memsw_current_backoff_ms) {
++        return false;
++    }
++    return true;
++}
++
++/* Rate-limit successful guard kills and exponentially back off when no eligible background
++ * process exists. Generic PSI/watermark reasons remain free to act during this cooldown. */
++static void cgroup_memsw_note_kill_result(bool killed, struct timespec *curr_tm) {
++    cgroup_memsw_last_attempt_tm = *curr_tm;
++    if (killed) {
++        cgroup_memsw_current_backoff_ms = cgroup_memsw_kill_interval_ms;
++        return;
++    }
++    cgroup_memsw_current_backoff_ms = std::min(cgroup_memsw_kill_backoff_max_ms,
++        std::max(cgroup_memsw_kill_interval_ms, cgroup_memsw_current_backoff_ms * 2));
++}
++
+ // The implementation of this function relies on memcg statistics that are only available in the
+ // v1 cgroup hierarchy.
+ static void mp_event_common(int data, uint32_t events, struct polling_params *poll_params) {
+@@ -3596,7 +3803,7 @@ static void mainloop(void) {
+                     poll_params.polling_interval_ms - delay : poll_params.polling_interval_ms;
+ 
+                 /* Wait for events until the next polling timeout */
+-                nevents = epoll_wait(epollfd, events, maxevents, delay);
++                nevents = epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, delay);
+ 
+                 /* Update current time after wait */
+                 clock_gettime(CLOCK_MONOTONIC_COARSE, &curr_tm);
+@@ -3611,7 +3818,8 @@ static void mainloop(void) {
+                 clock_gettime(CLOCK_MONOTONIC_COARSE, &curr_tm);
+                 delay = kill_timeout_ms - get_time_diff_ms(&last_kill_tm, &curr_tm);
+                 /* Wait for pidfds notification or kill timeout to expire */
+-                nevents = (delay > 0) ? epoll_wait(epollfd, events, maxevents, delay) : 0;
++                nevents =
++                        (delay > 0) ? epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, delay) : 0;
+                 if (nevents == 0) {
+                     /* Kill notification timed out */
+                     stop_wait_for_proc_kill(false);
+@@ -3623,7 +3831,7 @@ static void mainloop(void) {
+                 }
+             } else {
+                 /* Wait for events with no timeout */
+-                nevents = epoll_wait(epollfd, events, maxevents, -1);
++                nevents = epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, -1);
+             }
+         }
+ 
+@@ -3700,6 +3908,19 @@ int issue_reinit() {
+     return res == UPDATE_PROPS_SUCCESS ? 0 : -1;
+ }
+ 
++/*
++ * Per-app memory cgroups need a memory cgroup that can be resolved for a task. A container
++ * guest on a host that only has the unified cgroup hierarchy cannot mount the v1 memory
++ * controller, so no task has one. cmd_procprio would then return while looking up each
++ * process's soft limit, before registering it, and lmkd would be left without a single kill
++ * candidate. lmkd asks for its own soft-limit path, which is the lookup cmd_procprio makes
++ * for every app: where it cannot be answered, per-app memory cgroups cannot be used.
++ */
++static bool per_app_memcg_usable() {
++    std::string path;
++    return CgroupGetAttributePathForTask("MemSoftLimit", getpid(), &path);
++}
++
+ static void update_props() {
+     /* By default disable low level vmpressure events */
+     level_oomadj[VMPRESS_LEVEL_LOW] =
+@@ -3726,6 +3947,10 @@ static void update_props() {
+         GET_LMK_PROPERTY(bool, "use_minfree_levels", false);
+     per_app_memcg =
+         property_get_bool("ro.config.per_app_memcg", low_ram_device);
++    if (per_app_memcg && !per_app_memcg_usable()) {
++        ALOGI("lmkd: no memory cgroup can be resolved for a task; per-app memory cgroups are off");
++        per_app_memcg = false;
++    }
+     swap_free_low_percentage = clamp(0, 100, GET_LMK_PROPERTY(int32, "swap_free_low_percentage",
+         DEF_LOW_SWAP));
+     psi_partial_stall_ms = GET_LMK_PROPERTY(int32, "psi_partial_stall_ms",
+@@ -3742,6 +3967,24 @@ static void update_props() {
+     swap_util_max = clamp(0, 100, GET_LMK_PROPERTY(int32, "swap_util_max", 100));
+     filecache_min_kb = GET_LMK_PROPERTY(int64, "filecache_min_kb", 0);
+     stall_limit_critical = GET_LMK_PROPERTY(int64, "stall_limit_critical", 100);
++    cgroup_memsw_kill_pct = clamp(0, 100,
++        GET_LMK_PROPERTY(int32, "cgroup_memsw_kill_percentage", 90));
++    cgroup_memsw_recovery_pct = clamp(0, cgroup_memsw_kill_pct,
++        GET_LMK_PROPERTY(int32, "cgroup_memsw_recovery_percentage",
++            std::min(cgroup_memsw_kill_pct, DEF_CGROUP_MEMSW_RECOVERY_PERCENTAGE)));
++    cgroup_memsw_kill_interval_ms = std::max(100,
++        GET_LMK_PROPERTY(int32, "cgroup_memsw_kill_interval_ms",
++            DEF_CGROUP_MEMSW_KILL_INTERVAL_MS));
++    cgroup_memsw_kill_backoff_max_ms = std::max(cgroup_memsw_kill_interval_ms,
++        GET_LMK_PROPERTY(int32, "cgroup_memsw_kill_backoff_max_ms",
++            DEF_CGROUP_MEMSW_KILL_BACKOFF_MAX_MS));
++    cgroup_memsw_sample_interval_ms = std::max(10,
++        GET_LMK_PROPERTY(int32, "cgroup_memsw_sample_interval_ms",
++            DEF_CGROUP_MEMSW_SAMPLE_INTERVAL_MS));
++    cgroup_memsw_pressure_active = false;
++    cgroup_memsw_have_sample = false;
++    cgroup_memsw_current_backoff_ms = cgroup_memsw_kill_interval_ms;
++    memset(&cgroup_memsw_last_attempt_tm, 0, sizeof(cgroup_memsw_last_attempt_tm));
+ 
+     reaper.enable_debug(debug_process_killing);
+ }

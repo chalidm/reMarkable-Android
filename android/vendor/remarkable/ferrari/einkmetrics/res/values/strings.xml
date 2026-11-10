@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_label">E-Ink Metrics</string>
+    <string name="hud_channel">E-Ink metrics HUD</string>
+    <string name="hud_notification">Live display metrics are visible</string>
+</resources>

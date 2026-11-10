@@ -1,0 +1,54 @@
+diff --git a/services/core/java/com/android/server/wm/TaskFragment.java b/services/core/java/com/android/server/wm/TaskFragment.java
+index f428d3e2..c81bce69 100644
+--- a/services/core/java/com/android/server/wm/TaskFragment.java
++++ b/services/core/java/com/android/server/wm/TaskFragment.java
+@@ -2006,9 +2006,14 @@ class TaskFragment extends WindowContainer<WindowContainer> {
+             getResolvedOverrideConfiguration().windowConfiguration.setWindowingMode(windowingMode);
+         }
+ 
+-        // Do not allow tasks not support multi window to be in a multi-window mode, unless it is in
+-        // pinned windowing mode.
+-        if (!supportsMultiWindow()) {
++        // Do not allow tasks that do not support multi-window to be in a multi-window mode,
++        // unless it is in pinned windowing mode. Organizer-created embedded TaskFragments are
++        // deliberately exempt: ActivityEmbedding is an in-task layout mechanism, not a request
++        // to expose legacy split-screen/freeform system UI. Low-RAM devices disable the latter
++        // globally, but Settings still legitimately uses two bounded, adjacent TaskFragments on
++        // large displays. Coercing those fragments back to fullscreen makes the upper fragment
++        // occlude and stop its adjacent primary pane.
++        if (!supportsMultiWindow() && !isEmbedded()) {
+             final int candidateWindowingMode =
+                     windowingMode != WINDOWING_MODE_UNDEFINED ? windowingMode : parentWindowingMode;
+             if (WindowConfiguration.inMultiWindowMode(candidateWindowingMode)
+diff --git a/services/tests/wmtests/src/com/android/server/wm/TaskFragmentTest.java b/services/tests/wmtests/src/com/android/server/wm/TaskFragmentTest.java
+index 132aa90f..ade10ede 100644
+--- a/services/tests/wmtests/src/com/android/server/wm/TaskFragmentTest.java
++++ b/services/tests/wmtests/src/com/android/server/wm/TaskFragmentTest.java
+@@ -121,6 +121,27 @@ public class TaskFragmentTest extends WindowTestsBase {
+         assertEquals(parentSw, mTaskFragment.getConfiguration().smallestScreenWidthDp);
+     }
+ 
++    @Test
++    public void testEmbeddedTaskFragmentKeepsMultiWindowWhenSystemMultiWindowDisabled() {
++        mAtm.mSupportsMultiWindow = false;
++
++        mTaskFragment.setWindowingMode(WINDOWING_MODE_MULTI_WINDOW);
++
++        assertEquals(WINDOWING_MODE_MULTI_WINDOW, mTaskFragment.getWindowingMode());
++    }
++
++    @Test
++    public void testUnembeddedTaskFragmentStillRejectsMultiWindowWhenDisabled() {
++        final TaskFragment unembeddedTaskFragment = new TaskFragmentBuilder(mAtm)
++                .setCreateParentTask()
++                .build();
++        mAtm.mSupportsMultiWindow = false;
++
++        unembeddedTaskFragment.setWindowingMode(WINDOWING_MODE_MULTI_WINDOW);
++
++        assertEquals(WINDOWING_MODE_FULLSCREEN, unembeddedTaskFragment.getWindowingMode());
++    }
++
+     @Test
+     public void testShouldStartChangeTransition_relativePositionChange() {
+         mockSurfaceFreezerSnapshot(mTaskFragment.mSurfaceFreezer);

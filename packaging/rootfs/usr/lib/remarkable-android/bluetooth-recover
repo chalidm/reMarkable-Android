@@ -1,0 +1,146 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -eu
+
+# Recover the IW612 combo chip when its Bluetooth firmware no longer answers
+# HCI commands. The Bluetooth-only reset line does not reset the shared radio
+# firmware domain; releasing both regulator consumers does. Keep this helper
+# bounded and fail-safe because cycling the combo supply briefly removes Wi-Fi.
+
+radio_sysfs_root="${RM_BT_RECOVERY_SYSFS_ROOT:-/sys}"
+radio_owner_file="${RM_BT_RECOVERY_OWNER_FILE:-/run/rm-android-btd.owner}"
+radio_modprobe="${RM_BT_RECOVERY_MODPROBE:-/sbin/modprobe}"
+radio_systemctl="${RM_BT_RECOVERY_SYSTEMCTL:-/bin/systemctl}"
+radio_sleep="${RM_BT_RECOVERY_SLEEP:-/bin/sleep}"
+device_family="${RM_DEVICE_FAMILY:-}"
+if [ -z "$device_family" ] && [ -r /etc/remarkable-android/device.env ]; then
+    device_family="$(sed -n 's/^RM_DEVICE_FAMILY=//p' \
+        /etc/remarkable-android/device.env | tr -d "'\"" | tail -n 1)"
+fi
+case "$device_family" in
+    chiappa)
+        default_mmc_id=428b0000.mmc
+        default_sdio_function=mmc2:0001:1
+        ;;
+    *)
+        default_mmc_id=30b50000.mmc
+        default_sdio_function=mmc1:0001:1
+        ;;
+esac
+radio_mmc_id="${RM_BT_RECOVERY_MMC_ID:-$default_mmc_id}"
+radio_sdio_function="${RM_BT_RECOVERY_SDIO_FUNCTION:-$default_sdio_function}"
+radio_phy_name="${RM_BT_RECOVERY_PHY:-mwiphy0}"
+radio_mmc_driver="$radio_sysfs_root/bus/platform/drivers/sdhci-esdhc-imx"
+radio_mmc_device="$radio_sysfs_root/bus/platform/devices/$radio_mmc_id"
+radio_net_root="$radio_sysfs_root/class/net"
+radio_phy_root="$radio_sysfs_root/class/ieee80211"
+radio_unbound=0
+radio_bt_removed=0
+
+radio_wifi_ready() {
+    [ -e "$radio_phy_root/$radio_phy_name" ] || return 1
+    [ -L "$radio_net_root/wlan0/phy80211" ] || return 1
+    radio_linked_phy="$(readlink -f "$radio_net_root/wlan0/phy80211" 2>/dev/null || true)"
+    [ "${radio_linked_phy##*/}" = "$radio_phy_name" ]
+}
+
+radio_bind_mmc() {
+    [ "$radio_unbound" -eq 1 ] || return 0
+    if [ -w "$radio_mmc_driver/bind" ]; then
+        printf '%s' "$radio_mmc_id" > "$radio_mmc_driver/bind" || true
+    fi
+    radio_unbound=0
+}
+
+radio_restore() {
+    radio_bind_mmc
+    if [ "$radio_bt_removed" -eq 1 ]; then
+        "$radio_modprobe" btnxpuart >/dev/null 2>&1 || true
+        radio_bt_removed=0
+    fi
+}
+trap radio_restore EXIT HUP INT TERM
+
+[ -e "$radio_owner_file" ] || {
+    echo "bluetooth-recover: Android does not own the radio" >&2
+    exit 1
+}
+if [ ! -w "$radio_mmc_driver/unbind" ] || [ ! -w "$radio_mmc_driver/bind" ]; then
+    echo "bluetooth-recover: SDIO host binding is unavailable" >&2
+    exit 1
+fi
+
+"$radio_modprobe" -r btnxpuart
+radio_bt_removed=1
+
+if [ -L "$radio_mmc_device/driver" ]; then
+    printf '%s' "$radio_mmc_id" > "$radio_mmc_driver/unbind"
+    radio_unbound=1
+else
+    echo "bluetooth-recover: SDIO host is not bound" >&2
+    exit 1
+fi
+
+# The fixed regulator has no off-on delay, so provide a conservative full
+# second and prove that both consumers actually released it before rebinding.
+"$radio_sleep" 1
+radio_supply_state=""
+for radio_regulator in "$radio_sysfs_root"/class/regulator/regulator.*; do
+    [ -r "$radio_regulator/name" ] || continue
+    [ "$(cat "$radio_regulator/name")" = WIFI_3V3 ] || continue
+    radio_supply_state="$(cat "$radio_regulator/state" 2>/dev/null || true)"
+    break
+done
+[ "$radio_supply_state" = disabled ] || {
+    echo "bluetooth-recover: shared radio supply did not turn off" >&2
+    exit 1
+}
+
+radio_bind_mmc
+
+radio_attempt=0
+while [ ! -e "$radio_sysfs_root/bus/sdio/devices/$radio_sdio_function" ]; do
+    radio_attempt=$((radio_attempt + 1))
+    [ "$radio_attempt" -lt 50 ] || {
+        echo "bluetooth-recover: Wi-Fi SDIO function did not return" >&2
+        exit 1
+    }
+    "$radio_sleep" 0.2
+done
+
+# The SDIO function appears before the NXP WLAN probe is complete. In
+# particular, the driver registers its wiphy before it registers wlan0. Moving
+# that bare wiphy into Android's namespace strands the later wlan0 in the host
+# namespace. Do not re-kick the namespace handoff until sysfs proves that the
+# station netdev is linked to the newly-created phy.
+radio_attempt=0
+while ! radio_wifi_ready; do
+    radio_attempt=$((radio_attempt + 1))
+    [ "$radio_attempt" -lt 50 ] || {
+        echo "bluetooth-recover: Wi-Fi phy returned without its wlan0 interface" >&2
+        exit 1
+    }
+    "$radio_sleep" 0.2
+done
+
+"$radio_modprobe" btnxpuart
+radio_bt_removed=0
+
+radio_attempt=0
+while [ ! -e "$radio_sysfs_root/class/bluetooth/hci0" ]; do
+    radio_attempt=$((radio_attempt + 1))
+    [ "$radio_attempt" -lt 50 ] || {
+        echo "bluetooth-recover: Bluetooth controller did not return" >&2
+        exit 1
+    }
+    "$radio_sleep" 0.2
+done
+
+# If the container is already up, its one-shot handoff is active and must be
+# rerun to move the newly-created phy back into Android's network namespace.
+# During cold boot it is still inactive and its normal Wants= edge will run it.
+"$radio_systemctl" try-restart rm-android-wifi-handoff.service >/dev/null 2>&1 || true
+
+trap - EXIT HUP INT TERM
+echo "bluetooth-recover: combo radio power cycle completed"

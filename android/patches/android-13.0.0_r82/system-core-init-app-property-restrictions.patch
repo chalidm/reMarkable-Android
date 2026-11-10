@@ -1,0 +1,104 @@
+diff --git a/init/property_service.cpp b/init/property_service.cpp
+index a463505..20e77bf 100755
+--- a/init/property_service.cpp
++++ b/init/property_service.cpp
+@@ -56,6 +56,7 @@
+ #include <android-base/properties.h>
+ #include <android-base/stringprintf.h>
+ #include <android-base/strings.h>
++#include <private/android_filesystem_config.h>
+ #include <property_info_parser/property_info_parser.h>
+ #include <property_info_serializer/property_info_serializer.h>
+ #include <selinux/android.h>
+@@ -441,6 +442,21 @@ bool CheckControlPropertyPerms(const std::string& name, const std::string& value
+     return CheckMacPerms(control_string_full, target_context_full, source_context.c_str(), cr);
+ }
+ 
++// reMarkable Android runs without SELinux (reDroid's libselinux grants every access check), so
++// CheckMacPerms() below never denies a request. Without a restriction here any app could start and
++// stop init services, shut the device down, store persistent settings and fire init actions that
++// rewrite sysctls shared with the host kernel. A stock build confines untrusted apps to a few
++// properties with SELinux; here app UIDs (including isolated and secondary-user ones) may set only
++// the debug and log-tag properties that developer tools use. Root, system, shell and the other
++// platform UIDs below AID_APP_START keep their access.
++static bool IsAppUid(uid_t uid) {
++    return uid % AID_USER_OFFSET >= AID_APP_START;
++}
++
++static bool AppMaySetProperty(const std::string& name) {
++    return StartsWith(name, "debug.") || StartsWith(name, "log.tag.");
++}
++
+ // This returns one of the enum of PROP_SUCCESS or PROP_ERROR*.
+ uint32_t CheckPermissions(const std::string& name, const std::string& value,
+                           const std::string& source_context, const ucred& cr, std::string* error) {
+@@ -449,6 +465,11 @@ uint32_t CheckPermissions(const std::string& name, const std::string& value,
+         return PROP_ERROR_INVALID_NAME;
+     }
+ 
++    if (IsAppUid(cr.uid) && !AppMaySetProperty(name)) {
++        *error = "App UIDs may only set debug.* and log.tag.* properties";
++        return PROP_ERROR_PERMISSION_DENIED;
++    }
++
+     if (StartsWith(name, "ctl.")) {
+         if (!CheckControlPropertyPerms(name, value, source_context, cr)) {
+             *error = StringPrintf("Invalid permissions to perform '%s' on '%s'", name.c_str() + 4,
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 6851f62..9549d12 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -1202,49 +1202,14 @@ on property:sys.boot_completed=1
+ on property:sys.sysctl.extra_free_kbytes=*
+     exec -- /system/bin/extra_free_kbytes.sh ${sys.sysctl.extra_free_kbytes}
+ 
+-# Allow users to drop caches
+-on property:perf.drop_caches=3
+-    write /proc/sys/vm/drop_caches 3
+-    setprop perf.drop_caches 0
+-
+ # "tcp_default_init_rwnd" Is too long!
+ on property:net.tcp_def_init_rwnd=*
+     write /proc/sys/net/ipv4/tcp_default_init_rwnd ${net.tcp_def_init_rwnd}
+ 
+-# perf_event_open syscall security:
+-# Newer kernels have the ability to control the use of the syscall via SELinux
+-# hooks. init tests for this, and sets sys_init.perf_lsm_hooks to 1 if the
+-# kernel has the hooks. In this case, the system-wide perf_event_paranoid
+-# sysctl is set to -1 (unrestricted use), and the SELinux policy is used for
+-# controlling access. On older kernels, the paranoid value is the only means of
+-# controlling access. It is normally 3 (allow only root), but the shell user
+-# can lower it to 1 (allowing thread-scoped pofiling) via security.perf_harden.
+-on property:sys.init.perf_lsm_hooks=1
+-    write /proc/sys/kernel/perf_event_paranoid -1
+-on property:security.perf_harden=0 && property:sys.init.perf_lsm_hooks=""
+-    write /proc/sys/kernel/perf_event_paranoid 1
+-on property:security.perf_harden=1 && property:sys.init.perf_lsm_hooks=""
+-    write /proc/sys/kernel/perf_event_paranoid 3
+-
+-# Additionally, simpleperf profiler uses debug.* and security.perf_harden
+-# sysprops to be able to indirectly set these sysctls.
+-on property:security.perf_harden=0
+-    write /proc/sys/kernel/perf_event_max_sample_rate ${debug.perf_event_max_sample_rate:-100000}
+-    write /proc/sys/kernel/perf_cpu_time_max_percent ${debug.perf_cpu_time_max_percent:-25}
+-    write /proc/sys/kernel/perf_event_mlock_kb ${debug.perf_event_mlock_kb:-516}
+-# Default values.
+-on property:security.perf_harden=1
+-    write /proc/sys/kernel/perf_event_max_sample_rate 100000
+-    write /proc/sys/kernel/perf_cpu_time_max_percent 25
+-    write /proc/sys/kernel/perf_event_mlock_kb 516
+-
+-# This property can be set only on userdebug/eng. See neverallow rule in
+-# /system/sepolicy/private/property.te .
+-on property:security.lower_kptr_restrict=1
+-    write /proc/sys/kernel/kptr_restrict 0
+-
+-on property:security.lower_kptr_restrict=0
+-    write /proc/sys/kernel/kptr_restrict 2
++# reMarkable Android: /proc/sys is shared with the host kernel. The upstream triggers that let
++# a property rewrite perf_event_paranoid, the perf sample limits, kptr_restrict or drop_caches
++# are removed, so nothing in the guest can change those host-wide settings through the property
++# service.
+ 
+ 
+ # on shutdown

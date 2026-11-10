@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The foreground watcher reads usage stats to learn the top app and talks
+     to the host control socket at /dev/remarkable/control.sock. Both the
+     usage-stats appop and the socket group are satisfied by the platform
+     signature and privileged placement. -->
+<!-- versionCode must stay ahead of the platform SDK level: with no explicit
+     value the build injects it (33 here), and PackageManager refuses to
+     replace a system app with a lower one - a stale scan then survives every
+     rebuild, receivers and all. Bump this whenever the app changes. -->
+<manifest android:versionCode="112" android:versionName="112"
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.eink.center"
+    android:sharedUserId="android.uid.system"
+    android:sharedUserMaxSdkVersion="32">
+
+    <!-- The legacy sharedUserId is ignored for a clean Android 13 install by
+         sharedUserMaxSdkVersion. This privileged platform-signed app receives
+         only the explicit Android permissions and host-role GIDs below. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- The task-less picker is a trusted system application overlay. Being
+         platform-signed alone does not grant it, and a separate app UID must
+         not depend on the old AID_SYSTEM window-manager exemption. -->
+    <uses-permission android:name="android.permission.SYSTEM_APPLICATION_OVERLAY" />
+    <!-- Foreground-app detection that does not depend on the appop-gated
+         usage-stats path, plus the ability to grant that appop to ourselves so
+         the watcher works with no manual setup. -->
+    <uses-permission android:name="android.permission.REAL_GET_TASKS" />
+    <uses-permission android:name="android.permission.MANAGE_ACTIVITY_TASKS" />
+    <uses-permission android:name="android.permission.MANAGE_APP_OPS_MODES" />
+    <!-- Enforces the user-selected 0-3 background-app memory budget. The
+         implementation refuses system/shared-UID/persistent packages before
+         invoking this privileged API. -->
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
+    <!-- Retires the camera packages this hardware cannot serve. -->
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+    <!-- Mirror the frontlight level into the platform brightness setting so the
+         native slider and Quick Settings tile stay in sync. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Publishes the active per-app fast-ink state for the two system navbar
+         implementations and the user's two InkLauncher shortcut targets. The
+         fast-ink value is UI feedback only; the lease/socket is still the
+         authority. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- Enabling Pen Refresh explicitly closes the mutually-exclusive Margin
+         Notes receiver, which is protected like the navbar actions. -->
+    <uses-permission android:name="android.permission.STATUS_BAR" />
+    <uses-permission android:name="com.remarkable.permission.HOST_CONTROL" />
+    <uses-permission android:name="com.remarkable.permission.HOST_EINK_CONTROL" />
+    <uses-permission android:name="com.remarkable.permission.HOST_INK_CONTROL" />
+
+    <application
+        android:name=".EinkCenterApplication"
+        android:persistent="true"
+        android:label="@string/app_label"
+        android:icon="@drawable/ic_eink_center"
+        android:roundIcon="@drawable/ic_eink_center"
+        android:theme="@style/Theme.EinkCenter"
+        android:allowBackup="false"
+        android:supportsRtl="true">
+        <activity android:name=".EinkCenterActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".EinkSettingsActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <!-- Compatibility trampoline for an in-flight intent from an older
+             SystemUI. Current navbar presses go straight to the bounded,
+             task-less QuickModeOverlay owned by DisplayModeService. -->
+        <activity android:name=".QuickModeActivity"
+            android:exported="false"
+            android:theme="@style/Theme.EinkQuickMode"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait" />
+
+        <!-- Its own launcher entry so "Standby Screen" is a separate app from
+             the user's point of view, while sharing this package's app UID
+             and host-socket access. -->
+        <activity android:name=".StandbyActivity"
+            android:exported="true"
+            android:label="@string/standby_label"
+            android:icon="@drawable/ic_standby_screen"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service android:name=".DisplayModeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- The navigation bar's e-ink buttons. Exported because the callers
+             are the system's own navigation surfaces, and guarded by a
+             signature permission so only they can press them. -->
+        <receiver android:name=".NavButtonReceiver"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR">
+            <intent-filter>
+                <action android:name="com.remarkable.eink.center.action.FULL_REFRESH" />
+                <action android:name="com.remarkable.eink.center.action.QUICK_MODE" />
+                <action android:name="com.remarkable.eink.center.action.SHOW_QUICK_MODE" />
+                <action android:name="com.remarkable.eink.center.action.FAST_INK_TOGGLE" />
+                <action android:name="com.remarkable.eink.center.action.PEN_REFRESH_TOGGLE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver android:name=".StartupReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

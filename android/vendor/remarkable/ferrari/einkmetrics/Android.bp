@@ -1,0 +1,11 @@
+// Developer-facing live view of displayd's metrics. Its unique app UID gains
+// only the signature permission GIDs needed by the host metrics endpoint.
+android_app {
+    name: "EinkMetricsHud",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    privileged: true,
+    platform_apis: true,
+}

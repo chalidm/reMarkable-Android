@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep this above SDK 33 and bump it whenever manifest-derived state changes. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.marginnotes"
+    android:versionCode="45"
+    android:versionName="1.9"
+    android:sharedUserId="android.uid.system"
+    android:sharedUserMaxSdkVersion="32">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Foreground-target resolution reads the focused root task. -->
+    <uses-permission android:name="android.permission.MANAGE_ACTIVITY_TASKS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REAL_GET_TASKS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Authorizes the explicit settled-refresh request sent to E-Ink Center
+         after a gallery screen and all of its visible previews are ready. -->
+    <uses-permission android:name="android.permission.STATUS_BAR" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="com.remarkable.permission.HOST_CONTROL" />
+    <uses-permission android:name="com.remarkable.permission.HOST_INK_CONTROL" />
+
+    <application
+        android:label="@string/app_label"
+        android:icon="@drawable/ic_margin_notes"
+        android:roundIcon="@drawable/ic_margin_notes"
+        android:theme="@style/Theme.MarginNotes"
+        android:allowBackup="false"
+        android:supportsRtl="false"
+        android:hardwareAccelerated="false">
+
+        <activity android:name=".MarginNotesActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The shared Sketch editor runs under this application's own UID.
+             Its explicit entry is private; no cross-app file access/grant. -->
+        <activity android:name=".NoteEditorActivity"
+            android:exported="false"
+            android:theme="@style/Theme.InkPad"
+            android:screenOrientation="portrait" />
+
+        <service android:name=".MarginNotesService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Only the platform navigation surfaces may toggle the overlay. -->
+        <receiver android:name=".NavToggleReceiver"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR">
+            <intent-filter>
+                <action android:name="com.remarkable.marginnotes.action.TOGGLE" />
+                <action android:name="com.remarkable.marginnotes.action.CLOSE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver android:name=".StartupReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

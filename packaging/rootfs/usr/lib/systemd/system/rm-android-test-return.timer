@@ -1,0 +1,10 @@
+[Unit]
+Description=Bound unattended Android 13 device-test window
+
+[Timer]
+OnBootSec=12min
+AccuracySec=5s
+Unit=rm-android-test-return.service
+
+[Install]
+WantedBy=timers.target

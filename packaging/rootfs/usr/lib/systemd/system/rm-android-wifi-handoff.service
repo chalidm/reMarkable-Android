@@ -1,0 +1,27 @@
+[Unit]
+Description=Hand the Wi-Fi radio to the Android container
+# The handoff moves the phy into the container's network namespace by its pid,
+# so the container must be running first.
+After=rm-android-container.service
+# One-way, like the other container-scoped helpers (power broker, boot acker):
+# stopping the container stops this, and the container's Wants= re-pulls it on
+# every start. The container only Wants= this unit, so a Wi-Fi failure here can
+# never propagate back and fail or reboot the container.
+Requires=rm-android-container.service
+# The handoff retries inline first. If the old container namespace takes longer
+# than that bounded window to return the PHY, EX_TEMPFAIL makes this unit retry
+# without affecting the container (which only Wants= us). Disable start
+# rate-limiting so delayed namespace teardown can never strand owner=unknown.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/remarkable-android/wifi-handoff start
+ExecStop=/usr/lib/remarkable-android/wifi-handoff stop
+TimeoutStartSec=120
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

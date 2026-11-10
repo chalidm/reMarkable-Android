@@ -1,0 +1,156 @@
+diff --git a/gralloc/framebuffer.cpp b/gralloc/framebuffer.cpp
+index 9796457..644175f 100644
+--- a/gralloc/framebuffer.cpp
++++ b/gralloc/framebuffer.cpp
+@@ -262,7 +262,14 @@ int mapFrameBufferLocked(struct private_module_t* module)
+      */
+ 
+     size_t fbSize = roundUpToPageSize(finfo.line_length * info.yres_virtual);
+-    module->framebuffer = new private_handle_t(dup(fd), fbSize, 0);
++    const int framebuffer_stride = finfo.line_length / (info.bits_per_pixel >> 3);
++    const int framebuffer_format = (info.bits_per_pixel == 32)
++            ? (info.red.offset ? HAL_PIXEL_FORMAT_BGRA_8888 : HAL_PIXEL_FORMAT_RGBX_8888)
++            : HAL_PIXEL_FORMAT_RGB_565;
++    module->framebuffer = new private_handle_t(
++            dup(fd), fbSize, private_handle_t::PRIV_FLAGS_FRAMEBUFFER,
++            info.xres, info.yres_virtual, framebuffer_stride, framebuffer_format,
++            GRALLOC_USAGE_HW_FB);
+ 
+     module->numBuffers = info.yres_virtual / info.yres;
+     module->bufferMask = 0;
+diff --git a/gralloc/gralloc.cpp b/gralloc/gralloc.cpp
+index 68fb249..6168419 100644
+--- a/gralloc/gralloc.cpp
++++ b/gralloc/gralloc.cpp
+@@ -18,6 +18,7 @@
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <pthread.h>
++#include <stdarg.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
+@@ -44,7 +45,8 @@ struct gralloc_context_t {
+ };
+ 
+ static int gralloc_alloc_buffer(alloc_device_t* dev,
+-        size_t size, int usage, buffer_handle_t* pHandle);
++        size_t size, int usage, int width, int height, int stride, int format,
++        buffer_handle_t* pHandle);
+ 
+ /*****************************************************************************/
+ 
+@@ -68,6 +70,24 @@ extern int gralloc_register_buffer(gralloc_module_t const* module,
+ extern int gralloc_unregister_buffer(gralloc_module_t const* module,
+         buffer_handle_t handle);
+ 
++static int gralloc_perform(gralloc_module_t const* /*module*/, int operation, ...)
++{
++    if (operation != REDROID_GRALLOC_PERFORM_GET_BUFFER_INFO)
++        return -EINVAL;
++    va_list arguments;
++    va_start(arguments, operation);
++    buffer_handle_t handle = va_arg(arguments, buffer_handle_t);
++    redroid_buffer_info* info = va_arg(arguments, redroid_buffer_info*);
++    va_end(arguments);
++    if (info == nullptr || private_handle_t::validate(handle) < 0)
++        return -EINVAL;
++    private_handle_t const* hnd = reinterpret_cast<private_handle_t const*>(handle);
++    *info = {hnd->width, hnd->height, hnd->stride, hnd->format, hnd->usage,
++             hnd->offset, hnd->size, hnd->fd,
++             (hnd->flags & private_handle_t::PRIV_FLAGS_FRAMEBUFFER) == 0 ? 1 : 0};
++    return 0;
++}
++
+ /*****************************************************************************/
+ 
+ static struct hw_module_methods_t gralloc_module_methods = {
+@@ -89,6 +109,7 @@ struct private_module_t HAL_MODULE_INFO_SYM = {
+         .unregisterBuffer = gralloc_unregister_buffer,
+         .lock = gralloc_lock,
+         .unlock = gralloc_unlock,
++        .perform = gralloc_perform,
+     },
+     .framebuffer = 0,
+     .flags = 0,
+@@ -101,7 +122,8 @@ struct private_module_t HAL_MODULE_INFO_SYM = {
+ /*****************************************************************************/
+ 
+ static int gralloc_alloc_buffer(alloc_device_t* dev,
+-        size_t size, int /*usage*/, buffer_handle_t* pHandle)
++        size_t size, int usage, int width, int height, int stride, int format,
++        buffer_handle_t* pHandle)
+ {
+     int err = 0;
+     int fd = -1;
+@@ -115,7 +137,8 @@ static int gralloc_alloc_buffer(alloc_device_t* dev,
+     }
+ 
+     if (err == 0) {
+-        private_handle_t* hnd = new private_handle_t(fd, size, 0);
++        private_handle_t* hnd = new private_handle_t(
++                fd, size, 0, width, height, stride, format, usage);
+         gralloc_module_t* module = reinterpret_cast<gralloc_module_t*>(
+                 dev->common.module);
+         err = mapBuffer(module, hnd);
+@@ -171,7 +194,8 @@ static int gralloc_alloc(alloc_device_t* dev,
+     size_t stride = align(width, tileWidth);
+     size_t size = align(height, tileHeight) * stride * bytesPerPixel + 4;
+ 
+-    int err = gralloc_alloc_buffer(dev, size, usage, pHandle);
++    int err = gralloc_alloc_buffer(dev, size, usage, width, height,
++                                   static_cast<int>(stride), format, pHandle);
+     if (err < 0) {
+         return err;
+     }
+diff --git a/gralloc/gralloc_priv.h b/gralloc/gralloc_priv.h
+index 2cd1007..72c04cb 100644
+--- a/gralloc/gralloc_priv.h
++++ b/gralloc/gralloc_priv.h
+@@ -34,6 +34,22 @@
+ struct private_module_t;
+ struct private_handle_t;
+ 
++// Private perform query consumed by the pinned Ferrari composer. Generic
++// native_handle_t intentionally carries no geometry or format, so exporting a
++// descriptor without this positive metadata attestation would be unsafe.
++enum { REDROID_GRALLOC_PERFORM_GET_BUFFER_INFO = 0x524d0001 };
++struct redroid_buffer_info {
++    int width;
++    int height;
++    int stride;
++    int format;
++    int usage;
++    int offset;
++    int size;
++    int fd;
++    int linear;
++};
++
+ struct private_module_t {
+     gralloc_module_t base;
+ 
+@@ -73,6 +89,11 @@ struct private_handle_t {
+     int     flags;
+     int     size;
+     int     offset;
++    int     width;
++    int     height;
++    int     stride;
++    int     format;
++    int     usage;
+ 
+     // FIXME: the attributes below should be out-of-line
+     uint64_t base __attribute__((aligned(8)));
+@@ -85,8 +106,10 @@ struct private_handle_t {
+     static const int sNumFds = 1;
+     static const int sMagic = 0x3141592;
+ 
+-    private_handle_t(int fd, int size, int flags) :
++    private_handle_t(int fd, int size, int flags, int width, int height,
++                     int stride, int format, int usage) :
+         fd(fd), magic(sMagic), flags(flags), size(size), offset(0),
++        width(width), height(height), stride(stride), format(format), usage(usage),
+         base(0), pid(getpid())
+     {
+         version = sizeof(native_handle);

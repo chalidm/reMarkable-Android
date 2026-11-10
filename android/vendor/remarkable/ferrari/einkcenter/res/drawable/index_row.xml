@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An index row rests on a hairline; the selected one is boxed in 3 dp ink.
+     No fill, so selecting a row costs the panel only its border. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/white" />
+            <stroke android:width="3dp" android:color="@android:color/black" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+    <item>
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@android:color/white" />
+                </shape>
+            </item>
+            <item android:gravity="bottom" android:height="1dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="#ff999999" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

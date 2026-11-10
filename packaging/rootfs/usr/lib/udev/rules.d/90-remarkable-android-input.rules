@@ -1,0 +1,3 @@
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Elan marker input", SYMLINK+="remarkable-marker", OWNER="root", MODE="0600"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Elan touch input", SYMLINK+="remarkable-touch", OWNER="root", MODE="0600"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Hall effect sensors", SYMLINK+="remarkable-hall", OWNER="root", MODE="0600"

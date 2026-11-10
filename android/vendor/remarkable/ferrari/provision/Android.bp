@@ -1,0 +1,10 @@
+// System partition (not product): platform_apis modules may not live on
+// product when the product partition interface is enforced, and the
+// provisioning code needs hidden Settings/OverlayManagerTransaction APIs.
+android_app {
+    name: "EinkProvision",
+    srcs: ["src/**/*.java"],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    platform_apis: true,
+}

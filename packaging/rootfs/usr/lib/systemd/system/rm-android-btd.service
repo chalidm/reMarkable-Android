@@ -1,0 +1,55 @@
+[Unit]
+Description=Paper Pro Bluetooth HCI bridge for the Android container
+# A full container stop destroys the guest HCI owner. Stop/restart this bridge
+# with it so even an abrupt manual container bounce starts from a newly proved
+# controller channel. Warm session switching keeps the container alive and
+# continues to use sessiond's explicit Android/BlueZ handoff instead.
+PartOf=rm-android-container.service
+# The bridge claims the controller exclusively (HCI_CHANNEL_USER), so the
+# host's own BlueZ daemon must not be holding it. Conflicts= stops bluetoothd
+# for as long as Android is running and systemd restores it afterwards.
+Conflicts=bluetooth.service
+After=bluetooth.service
+
+[Service]
+# The bridge sends READY only after its first bounded controller-claim attempt,
+# so a warm return cannot resume the guest halfway through the radio handoff.
+Type=notify
+NotifyAccess=main
+# bluetooth.service is enabled by stock firmware and may be queued after this
+# unit during a cold Android boot. Publish ownership before either daemon can
+# touch hci0; the stock-service drop-in consumes this marker as a condition.
+ExecStartPre=/bin/touch /run/rm-android-btd.owner
+# btnxpuart binds the controller described in the device tree and downloads its
+# firmware; uhid lets the guest stack materialise paired keyboards and mice as
+# input devices. Neither is fatal: without them the bridge simply finds no
+# controller and Bluetooth stays unavailable.
+ExecStartPre=-/sbin/modprobe bluetooth
+ExecStartPre=-/sbin/modprobe btnxpuart
+ExecStartPre=-/sbin/modprobe uhid
+# The guest stack materialises paired keyboards and mice through /dev/uhid, and
+# reaches it as AID_BLUETOOTH (1002) through the bind mount, which carries the
+# host's numeric ownership.
+ExecStartPre=-/bin/sh -c 'chown root:1002 /dev/uhid && chmod 0660 /dev/uhid'
+# A controller that stops answering can be recovered without rebooting by
+# power-cycling the shared IW612 radio supply. The daemon invokes the helper at
+# most once per five minutes after a proven HCI failure. A newly recovered
+# controller gets one immediate second cycle only when its first Android
+# startup fails inside the broker's bounded validation window. During the
+# container's long pre-HAL boot, clientless probes detect a stale lease before
+# Android's three-second controller deadline can turn it into a force close.
+ExecStart=/usr/sbin/rm-android-btd --socket /run/remarkable-android-guest/bt-hci.sock --address-file /run/remarkable-android-guest/bt-bdaddr --hci-index 0 --socket-gid 1002 --client-uid 1002 --recovery-helper /usr/lib/remarkable-android/bluetooth-recover
+# Keep the daemon alive while Android tears its stack down, so shutdown HCI
+# traffic is still forwarded. The helper preserves bluetooth_on=1.
+ExecStop=-/usr/lib/remarkable-android/bluetooth-quiesce
+ExecStopPost=/bin/rm -f /run/rm-android-btd.owner
+Restart=on-failure
+RestartSec=3
+# A bounded combo-radio recovery may spend up to 45 seconds proving both the
+# SDIO WLAN pair and hci0 before the notify daemon can publish READY. Keep the
+# unit deadline outside that bound so systemd cannot kill a successful repair.
+TimeoutStartSec=60
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

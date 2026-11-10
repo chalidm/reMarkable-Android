@@ -1,0 +1,54 @@
+cc_library_shared {
+    name: "hwcomposer.ferrari",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: ["hwcomposer_ferrari.c"],
+    local_include_dirs: ["include"],
+    header_libs: [
+        "libdrm_headers",
+        "libhardware_headers",
+    ],
+    shared_libs: [
+        "libhardware",
+        "liblog",
+        "libremarkable_frame_client",
+        "libsync",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"hwcomposer.ferrari\"",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    stl: "none",
+}
+
+cc_library_shared {
+    name: "hwcomposer.chiappa",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: ["hwcomposer_ferrari.c"],
+    local_include_dirs: ["include"],
+    header_libs: [
+        "libdrm_headers",
+        "libhardware_headers",
+    ],
+    shared_libs: [
+        "libhardware",
+        "liblog",
+        "libremarkable_frame_client_chiappa",
+        "libsync",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"hwcomposer.chiappa\"",
+        "-DRM_HWC_WIDTH=954",
+        "-DRM_HWC_HEIGHT=1696",
+        "-DRM_HWC_DPI_THOUSANDTHS=264000",
+        "-DRM_HWC_CPU_ONLY=1",
+        "-DRM_HWC_DEVICE_LABEL=\"Paper Pro Move\"",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    stl: "none",
+}

@@ -1,0 +1,21 @@
+// Frontlight HAL: serves android.hardware.light and forwards BACKLIGHT
+// writes to the host control socket (docs/BRIGHTNESS.md). The AIDL backend
+// is linked statically because the pinned runtime image only carries the V1
+// NDK library in its VNDK apex.
+cc_binary {
+    name: "android.hardware.lights-service.ferrari",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.lights-service.ferrari.rc"],
+    vintf_fragments: ["android.hardware.light-service.ferrari.xml"],
+    srcs: ["Lights.cpp"],
+    static_libs: ["android.hardware.light-V2-ndk"],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PhoneStatusBarView consumes this only inside the collapsed bar's measured wrappers. -->
+    <item name="collapsed_status_bar_content_scale" format="float" type="dimen">1.5</item>
+
+    <!-- The bar is deliberately always opaque on this e-ink target. Keeping
+         its start-side group at AOSP's 90% alpha needlessly promotes the clock
+         and notification icons to an HWUI hardware layer on the GC600. -->
+    <item name="status_bar_icon_drawing_alpha" format="fraction" type="dimen">100%</item>
+</resources>

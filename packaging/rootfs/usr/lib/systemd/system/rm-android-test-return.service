@@ -1,0 +1,8 @@
+[Unit]
+Description=Return unattended Android 13 test boots to stock
+After=rm-android-boot-success.service
+Requires=rm-android-boot-success.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/remarkable-android/android13-test-return

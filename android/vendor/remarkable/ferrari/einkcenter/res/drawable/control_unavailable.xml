@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A control the current mode never reads is replaced by this: a dashed ink
+     box carrying the reason. Dashes are unmistakably "absent" even under a
+     mono waveform, unlike a thinner or paler border. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/white" />
+    <stroke android:width="1.5dp" android:color="@android:color/black"
+        android:dashWidth="6dp" android:dashGap="4dp" />
+    <corners android:radius="4dp" />
+</shape>

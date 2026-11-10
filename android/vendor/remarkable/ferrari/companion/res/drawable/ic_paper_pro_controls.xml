@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paper Pro silhouette with three physical/system controls. It shares the
+     port's black-on-paper launcher treatment without looking like Settings. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M31,14h46c9.4,0 17,7.6 17,17v46c0,9.4 -7.6,17 -17,17h-46c-9.4,0 -17,-7.6 -17,-17v-46c0,-9.4 7.6,-17 17,-17z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineJoin="round"
+        android:pathData="M31,24h46c3.9,0 7,3.1 7,7v46c0,3.9 -3.1,7 -7,7h-46c-3.9,0 -7,-3.1 -7,-7v-46c0,-3.9 3.1,-7 7,-7z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M42,38v32M54,38v32M66,38v32" />
+    <path
+        android:fillColor="#FF000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3"
+        android:pathData="M42,41a5,5 0,1 0,0 10a5,5 0,1 0,0 -10M54,55a5,5 0,1 0,0 10a5,5 0,1 0,0 -10M66,46a5,5 0,1 0,0 10a5,5 0,1 0,0 -10" />
+</vector>
+

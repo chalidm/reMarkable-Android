@@ -1,0 +1,12 @@
+[Unit]
+Description=Remove an upstream XOVI xochitl drop-in overlay
+# rm-android-sessiond invokes this only after proving the exact mount is the
+# tmpfs created by xovi/start and after every xochitl/panel owner has exited.
+# Keeping the unmount in an unsandboxed manager-spawned oneshot makes it occur
+# in PID 1's mount namespace; sessiond's ProtectSystem namespace cannot do so.
+ConditionPathExists=/run/rm-session/xovi-overlay-cleanup-allowed
+ConditionPathIsMountPoint=/etc/systemd/system/xochitl.service.d
+
+[Service]
+Type=oneshot
+ExecStart=/bin/umount /etc/systemd/system/xochitl.service.d

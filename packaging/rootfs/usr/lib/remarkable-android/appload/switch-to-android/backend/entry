@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -eu
+
+# AppLoad runs this as the application's backend, as a child of the
+# broker-owned xochitl session, while the QML frontend shows the switching
+# artwork. Publish through the same edge-triggered request file as the Android
+# control RPC; sessiond remains the only component that may sequence panel
+# ownership.
+request_directory=/run/rm-session
+request_file=$request_directory/request
+state_file=$request_directory/state
+
+state=
+if [ -r "$state_file" ]; then
+    IFS= read -r state < "$state_file" || true
+fi
+case "$state" in
+    stock|degraded-stock) ;;
+    *) exit 1 ;;
+esac
+
+# A direct truncate-and-write has a small consume-between-writes race. Rename a
+# complete file into place instead; sessiond unlinks it only after reading it.
+umask 077
+temporary=$request_directory/.request-appload.$$
+trap 'rm -f "$temporary"' 0 HUP INT TERM
+printf 'android\n' > "$temporary"
+mv -f "$temporary" "$request_file"
+trap - 0 HUP INT TERM
+
+# Publishing the edge is not the same as sessiond accepting it: a transition
+# can still be cooling down or busy. Keep the frontend process alive only long
+# enough to observe the broker's volatile state acknowledgement. The direct
+# menu bridge removes its full-screen feedback again when this exits nonzero.
+attempt=0
+while [ "$attempt" -lt 60 ]; do
+    state=
+    if [ -r "$state_file" ]; then
+        IFS= read -r state < "$state_file" || true
+    fi
+    case "$state" in
+        android|degraded-android|to-android|recovering) exit 0 ;;
+        failed) exit 1 ;;
+    esac
+    attempt=$((attempt + 1))
+    sleep 0.05
+done
+exit 1

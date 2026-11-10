@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The entire launcher uses pure black and pure white. Greys come only from
+     grayscale-reduced app icons. -->
+<resources>
+    <color name="ink">#ff000000</color>
+    <color name="paper">#ffffffff</color>
+</resources>

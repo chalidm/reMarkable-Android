@@ -1,0 +1,39 @@
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -5,6 +5,7 @@
+ ccflags-y := -fno-function-sections -fno-data-sections
+ 
+ obj-y                          := main.o version.o mounts.o
++obj-y                          += rm_support_recorder.o
+ ifneq ($(CONFIG_BLK_DEV_INITRD),y)
+ obj-y                          += noinitramfs.o
+ else
+--- a/init/main.c
++++ b/init/main.c
+@@ -809,7 +809,7 @@
+ 
+ void __init __weak trap_init(void) { }
+ 
+-bool initcall_debug;
++bool initcall_debug = true; /* diagnostic-only initcall milestones */
+ core_param(initcall_debug, initcall_debug, bool, 0644);
+ 
+ #ifdef TRACEPOINTS_ENABLED
+@@ -1457,6 +1457,8 @@
+ 	free_initmem_default(POISON_FREE_INITMEM);
+ }
+ 
++extern void rm_support_before_userspace(void);
++
+ static int __ref kernel_init(void *unused)
+ {
+ 	int ret;
+@@ -1500,6 +1502,8 @@
+ 
+ 	do_sysctl_args();
+ 
++	rm_support_before_userspace();
++
+ 	if (ramdisk_execute_command) {
+ 		ret = run_init_process(ramdisk_execute_command);
+ 		if (!ret)

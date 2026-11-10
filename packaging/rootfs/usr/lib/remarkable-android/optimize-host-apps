@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+# Attended post-update optimization only. Never a boot service or cache wipe.
+set -euo pipefail
+[[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || {
+    echo 'Usage: optimize-host-apps [--check]' >&2; exit 2;
+}
+packages=(com.remarkable.android com.remarkable.inklauncher
+          com.remarkable.eink.provision com.remarkable.eink.center
+          com.remarkable.eink.metrics com.remarkable.inkpad com.remarkable.marginnotes)
+dexopt_state() {
+    /usr/bin/runc exec --user 1000:1000 rm-android \
+        /system/bin/dumpsys package dexopt </dev/null
+}
+optimized() {
+    awk -v wanted="[$1]" '
+        { line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
+        line ~ /^\[[[:alnum:]_.-]+\]$/ { inside=(line == wanted) }
+        inside && (index(line,"[status=speed]") || index(line,"[status=speed-profile]") ||
+          (index(line,"[status=verify]") && index(line,"[reason=vdex]"))) { found=1 }
+        END { exit !found }
+    ' <<< "$2"
+}
+state="$(dexopt_state)"
+failures=0
+for package in "${packages[@]}"; do
+    if optimized "$package" "$state"; then
+        printf 'PASS  optimized %s\n' "$package"
+        continue
+    fi
+    if [[ ${1:-} != --check ]]; then
+        printf 'Compiling updated app %s (user data is preserved)\n' "$package"
+        # Android owns dex2oat, output ownership and atomic replacement. Work on
+        # one small project app at a time, not every installed app or framework.
+        # Stock has no timeout(1); Android supplies Toybox's bounded runner.
+        # PackageManager's compile shell command requires root/shell, not the
+        # system app UID used for read-only dumpsys. This is an attended host
+        # administrator operation, never a newly granted application role.
+        /usr/bin/runc exec rm-android /system/bin/toybox timeout -k 5 180 \
+            /system/bin/cmd package compile -m speed -f "$package" </dev/null || true
+        state="$(dexopt_state)"
+    fi
+    if optimized "$package" "$state"; then
+        printf 'PASS  optimized %s\n' "$package"
+    else
+        printf 'FAIL  no accepted optimized code for %s\n' "$package" >&2
+        failures=$((failures + 1))
+    fi
+done
+(( failures == 0 ))

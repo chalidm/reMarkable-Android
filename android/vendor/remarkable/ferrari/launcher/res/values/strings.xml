@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_label">Home</string>
+    <!-- Current page over page count, e.g. "1 / 2". -->
+    <string name="page_indicator">%1$d / %2$d</string>
+    <string name="pager_previous">PREV</string>
+    <string name="pager_next">NEXT</string>
+    <!-- Shown instead of the pager while icons are being rearranged. -->
+    <string name="rearrange_done">DONE ARRANGING</string>
+</resources>

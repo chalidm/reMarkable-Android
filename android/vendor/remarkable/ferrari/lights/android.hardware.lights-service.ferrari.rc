@@ -1,0 +1,4 @@
+service vendor.lights-ferrari /vendor/bin/hw/android.hardware.lights-service.ferrari
+    class hal
+    user system
+    group system oem_2900 oem_2904

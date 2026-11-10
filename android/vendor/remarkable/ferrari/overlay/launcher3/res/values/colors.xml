@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The tablet's navigation buttons are drawn by Launcher3 QuickStep's
+     permanent taskbar. NavbarButtonsViewController keeps that navbar surface
+     opaque, so it can use one deterministic, high-contrast palette instead of
+     trusting app-provided light/dark appearance flags. -->
+<resources>
+    <!-- Exact paper and ink: no alpha and therefore no e-ink grey dither. -->
+    <color name="taskbar_background">#ffffffff</color>
+    <color name="taskbar_nav_icon_dark_color">#ff000000</color>
+    <color name="taskbar_nav_icon_light_color">#ff000000</color>
+</resources>

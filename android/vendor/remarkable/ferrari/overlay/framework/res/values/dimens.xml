@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Elevation shadows are soft grey gradients; on the bilevel panel they
+     dither into mud around every card and dialog. Zeroing both shadow layers
+     removes them for all apps. Separation is carried by rules and borders. -->
+<resources>
+    <item type="dimen" format="float" name="ambient_shadow_alpha">0</item>
+    <item type="dimen" format="float" name="spot_shadow_alpha">0</item>
+
+    <!-- Enlarge only the collapsed status-bar window. The expanded notification and Quick
+         Settings surfaces retain their stock geometry. -->
+    <dimen name="status_bar_height_default">36dp</dimen>
+    <dimen name="status_bar_height_portrait">36dp</dimen>
+    <dimen name="status_bar_height_landscape">36dp</dimen>
+</resources>

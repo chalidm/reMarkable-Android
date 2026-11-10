@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The filled part of the quick-settings brightness slider.
+
+     AOSP fills it with ?priv-android:attr/colorAccentPrimary, which resolves
+     through this port's monochrome palette to system_accent1_100 = #e6e6e6 —
+     a container grey. As a fill on the white shade that dithers to almost
+     nothing, which is why the slider looked absent rather than merely subtle.
+     Pure ink instead.
+
+     Deliberately self-contained: an overlaid drawable resolves its own
+     @dimen/@drawable references against the overlay package, so every value is
+     a literal and the stock brightness glyph layer is dropped. A solid bar
+     reads better on a bilevel panel than a tinted icon anyway. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <size android:height="48dp" />
+    <solid android:color="#ff000000" />
+    <corners android:radius="24dp" />
+</shape>

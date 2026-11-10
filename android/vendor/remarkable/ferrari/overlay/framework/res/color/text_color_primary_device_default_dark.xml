@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- textColorPrimary for every *dark* DeviceDefault theme, which on this port
+     includes the quick-settings shade.  The AOSP state list resolves to
+     system_neutral1_50 - paper white in our palette - so tile labels rendered
+     white on a near-white tile.  There is no dark surface left in this UI, so
+     the dark-theme text roles collapse to ink.
+
+     This must be overridden as a color *state list*, not as the same-named
+     color in values/: the theme attribute points at res/color/, which wins. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="#ff999999"/>
+    <item android:color="#ff000000"/>
+</selector>

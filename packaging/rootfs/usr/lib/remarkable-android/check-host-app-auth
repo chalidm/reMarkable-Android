@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+# Read-only identity/role audit. Never changes permissions, UIDs, or app data.
+set -euo pipefail
+runtime=/usr/bin/runc
+container=rm-android
+if [[ "${1:-}" == --contract-base64 && $# == 2 ]]; then
+    # The attended deploy tool can stream the trusted contract over SSH before
+    # the new host filesystem is installed, without making a temporary file.
+    if command -v base64 >/dev/null; then
+        decoder=(base64 -d)
+    else
+        # Stock images need not provide the optional BusyBox base64 applet.
+        # Android's already-running, pinned toybox provides the same decoder.
+        decoder=("$runtime" exec "$container" /system/bin/toybox base64 -d)
+    fi
+    contract="$(printf '%s' "$2" | "${decoder[@]}")"
+    exec 3<<< "$contract"
+    table=/dev/fd/3
+elif (( $# <= 1 )); then
+    table="${1:-/usr/share/remarkable-android/host-app-auth.tsv}"
+    # A runtime-only host-tools bind can supply the same trusted contract
+    # beside this script without writing a read-only system partition.
+    if [[ $# == 0 && ! -e "$table" ]]; then
+        table="$(dirname "$(readlink -f "$0")")/host-app-auth.tsv"
+    fi
+else
+    echo 'Usage: check-host-app-auth [contract.tsv | --contract-base64 value]' >&2
+    exit 1
+fi
+[[ -r "$table" && -x "$runtime" ]] || {
+    echo 'Host-app authentication audit inputs are unavailable' >&2
+    exit 1
+}
+# runc forwards stdin even for read-only commands. Close it explicitly so an
+# audit streamed with `ssh ... bash -s` cannot consume its own remaining code.
+inventory="$("$runtime" exec "$container" /system/bin/pm list packages -U --user 0 </dev/null)"
+failures=0
+count=0
+declare -A seen=()
+audit_storage() {
+    # A correct package UID does not prove its retained files were migrated.
+    # Run inside Android's mount namespace, not against a host-specific data
+    # image path. Never read document contents or repair ownership implicitly.
+    # Expand guest paths/UIDs in Android, not in the host shell.
+    # shellcheck disable=SC2016
+    "$runtime" exec "$container" /system/bin/sh -c '
+        set -eu
+        package=$1
+        app_uid=$2
+        check_directory() {
+            path=$1 owner=$2 group=$3 required=$4
+            if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+                [ "$required" = optional ] && return 0
+                echo "missing app data directory: $path" >&2
+                return 1
+            fi
+            if [ ! -d "$path" ] || [ -L "$path" ] ||
+                    [ "$(stat -c %u:%g "$path")" != "$owner:$group" ]; then
+                echo "app data ownership mismatch: $path" >&2
+                return 1
+            fi
+        }
+        for area in /data/user/0 /data/user_de/0; do
+            directory=$area/$package
+            check_directory "$directory" "$app_uid" "$app_uid" required
+            for cache in cache code_cache; do
+                check_directory "$directory/$cache" "$app_uid" "$((app_uid + 10000))" optional
+            done
+            wrong_owner=$(find "$directory" -xdev -type f ! -user "$app_uid" -print)
+            if [ -n "$wrong_owner" ]; then
+                echo "app data contains files owned by another UID: $directory" >&2
+                exit 1
+            fi
+        done
+        check_directory "/data/misc/profiles/cur/0/$package" "$app_uid" "$app_uid" optional
+        check_directory "/data/misc/profiles/ref/$package" 1000 "$((app_uid + 40000))" optional
+    ' check-app-data "$1" "$2" </dev/null
+}
+while IFS=$'\t' read -r artifact package roles; do
+    [[ -n "$artifact" && "$artifact" != \#* ]] || continue
+    [[ "$artifact" =~ ^[A-Za-z]+$ &&
+       "$package" =~ ^com\.remarkable\.[a-z.]+$ &&
+       "$roles" =~ ^[A-Z_]+(,[A-Z_]+)*$ &&
+       -z "${seen[$package]:-}" ]] || {
+        echo 'Invalid host-app authentication contract' >&2; exit 1;
+    }
+    seen[$package]=1
+    count=$((count + 1))
+    expected_groups=()
+    for role in ${roles//,/ }; do
+        case "$role" in
+            CONTROL) gid=2900 ;; EINK_CONTROL) gid=2901 ;;
+            POWER_CONTROL) gid=2902 ;; DISPLAY_METRICS) gid=2903 ;;
+            INK_CONTROL) gid=2905 ;;
+            *) echo 'Unknown host role in authentication contract' >&2; exit 1 ;;
+        esac
+        expected_groups+=("$gid")
+    done
+    expected_gids="$(printf '%s\n' "${expected_groups[@]}" | LC_ALL=C sort -u)"
+    uid="$(awk -v name="package:$package" '$1 == name && $2 ~ /^uid:[0-9]+$/ {
+        sub(/^uid:/, "", $2); print $2
+    }' <<< "$inventory")"
+    if [[ ! "$uid" =~ ^[0-9]+$ ]] || (( uid < 10000 || uid >= 20000 )); then
+        printf 'FAIL  %s: UID %s is not an isolated application identity; a backed-up legacy-data migration is required\n' \
+            "$package" "${uid:-missing}" >&2
+        failures=$((failures + 1))
+        continue
+    fi
+    owners="$(awk -v wanted="uid:$uid" '$2 == wanted { count++ } END { print count+0 }' <<< "$inventory")"
+    if [[ "$owners" != 1 ]]; then
+        printf 'FAIL  %s: UID %s is shared by %s packages\n' "$package" "$uid" "$owners" >&2
+        failures=$((failures + 1))
+        continue
+    fi
+    state="$("$runtime" exec "$container" /system/bin/dumpsys package "$package" </dev/null)"
+    granted="$(sed -n 's/^[[:space:]]*com\.remarkable\.permission\.HOST_\([A-Z_]*\): granted=true.*/\1/p' <<< "$state" | LC_ALL=C sort -u)"
+    expected="$(tr ',' '\n' <<< "$roles" | LC_ALL=C sort -u)"
+    if [[ "$granted" != "$expected" ]]; then
+        printf 'FAIL  %s: granted host roles differ from its least-privilege contract\n' "$package" >&2
+        failures=$((failures + 1))
+        continue
+    fi
+    if ! audit_storage "$package" "$uid"; then
+        printf 'FAIL  %s: private data/cache/profile ownership is inconsistent\n' "$package" >&2
+        failures=$((failures + 1))
+        continue
+    fi
+    # PackageManager's grants alone cannot prove a cached process picked up
+    # new supplementary groups. Check real credentials when it is running;
+    # do not start or otherwise disturb an inactive user app for this audit.
+    pids="$("$runtime" exec "$container" /system/bin/pidof "$package" </dev/null || true)"
+    process_ok=1
+    for pid in $pids; do
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || { process_ok=0; break; }
+        identity="$("$runtime" exec "$container" /system/bin/cat "/proc/$pid/status" </dev/null || true)"
+        process_uids="$(awk '/^Uid:/ {for (i=2; i<=NF; ++i) print $i}' <<< "$identity" | LC_ALL=C sort -u)"
+        [[ "$process_uids" == "$uid" ]] || { process_ok=0; break; }
+        # Reject stale/excess host roles too, including an app accidentally
+        # inheriting the native-only HAL group. Unrelated Android GIDs remain
+        # unrestricted. Include the effective primary GID used by SO_PEERCRED.
+        groups="$(awk '/^Gid:/ {print $3} /^Groups:/ {for (i=2; i<=NF; ++i) print $i}' <<< "$identity" |
+            awk '$1 >= 2900 && $1 <= 2905' | LC_ALL=C sort -u)"
+        [[ "$groups" == "$expected_gids" ]] || process_ok=0
+    done
+    if [[ "$process_ok" != 1 ]]; then
+        printf 'FAIL  %s: running process has mismatched identity/groups\n' "$package" >&2
+        failures=$((failures + 1))
+        continue
+    fi
+    printf 'PASS  %s: private UID %s, expected host roles and data ownership\n' "$package" "$uid"
+done < "$table"
+(( count > 0 )) || { echo 'Empty host-app authentication contract' >&2; exit 1; }
+(( failures == 0 ))

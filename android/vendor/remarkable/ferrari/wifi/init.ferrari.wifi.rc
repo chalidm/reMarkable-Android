@@ -1,0 +1,11 @@
+# Wi-Fi runtime state for the nl80211 wpa_supplicant (AIDL service). The
+# supplicant's control sockets live under /data/vendor/wifi/wpa; nothing
+# creates the tree on this device profile, so the first supplicant start
+# would otherwise fail with a socket bind error.
+on post-fs-data
+    mkdir /data/vendor/wifi 0771 wifi wifi
+    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+    copy /vendor/etc/wifi/wpa_supplicant.conf /data/vendor/wifi/wpa/wpa_supplicant.conf
+    chown wifi wifi /data/vendor/wifi/wpa/wpa_supplicant.conf
+    chmod 0660 /data/vendor/wifi/wpa/wpa_supplicant.conf

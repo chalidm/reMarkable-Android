@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- Generated from already-fetched signed android-13.0.0_r82 tag objects.
+       Each revision is the exact commit named by that project's tag. -->
+  <extend-project name="platform/prebuilts/maven_repo/bumptech" revision="135733fda5d783880efdcd273c5b3c62374a1ffb" />
+</manifest>

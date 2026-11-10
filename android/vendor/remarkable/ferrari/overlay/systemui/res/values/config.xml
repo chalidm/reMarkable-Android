@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Navigation bar layout. The five reMarkable controls form a start-aligned
+     group in refresh / pen-refresh / fast-write / e-ink-mode / margin-notes order. Android's navigation
+     controls form a separate end-aligned group, so the two families never
+     interleave. NavigationBarInflaterView broadcasts custom actions to the
+     E-Ink Center because only that package can reach the host socket. -->
+<resources>
+    <!-- Android 13 replaced its direct Wi-Fi toggle with the combined Internet
+         dialog. This tablet has no cellular radio, so the extra indirection
+         adds no function. Restore the dedicated Wi-Fi tile as both the first
+         default control and an editable stock tile. QSTileHost also migrates
+         the persisted `internet` spec for existing userdata. -->
+    <string name="quick_settings_tiles_default" translatable="false">wifi,bt,flashlight,dnd,alarm,airplane,controls,wallet,rotation,battery,cast,screenrecord,mictoggle,cameratoggle,custom(com.android.permissioncontroller/.permission.service.SafetyCenterQsTileService)</string>
+    <string name="quick_settings_tiles_stock" translatable="false">wifi,bt,flashlight,dnd,alarm,airplane,controls,wallet,rotation,battery,cast,screenrecord,mictoggle,cameratoggle,location,hotspot,inversion,saver,dark,work,night,reverse,reduce_brightness,qr_code_scanner,onehanded,color_correction,dream,font_scaling</string>
+
+    <!-- A continuously translated shade produces a stream of low-value intermediate e-ink
+         frames. Keep notification and QS panels at their endpoints during a gesture, then commit
+         the selected endpoint in one frame. Notification-list scrolling remains unchanged. -->
+    <bool name="config_enableBinaryNotificationShade">true</bool>
+
+    <!-- Android sees the private host/container bridge as an Ethernet network.
+         It is intentionally not Internet-validated while host Wi-Fi is
+         disconnected, so stock SystemUI renders the permanent `<...>!`
+         Ethernet warning even though nothing is wrong. Hide only that status
+         slot; the eth0 transport, connectivity callbacks and Internet panel
+         remain fully functional. Preserve AOSP's existing rotate/headset
+         exclusions while replacing the complete array. -->
+    <string-array name="config_statusBarIconsToExclude" translatable="false">
+        <item>@*android:string/status_bar_rotate</item>
+        <item>@*android:string/status_bar_headset</item>
+        <item>@*android:string/status_bar_ethernet</item>
+    </string-array>
+
+    <string name="config_navBarLayout" translatable="false">eink_refresh[1WC],eink_pen_refresh[1WC],eink_fast_ink[1WC],eink_mode[1WC],margin_notes[1WC];;back[1WC],home[1WC],recent[1WC]</string>
+    <string name="config_navBarLayoutQuickstep" translatable="false">eink_refresh[1.2WC],eink_pen_refresh[1.2WC],eink_fast_ink[1.2WC],eink_mode[1.2WC],margin_notes[1.2WC];;back[1.2WC],home[1.2WC],contextual[1.2WC]</string>
+</resources>

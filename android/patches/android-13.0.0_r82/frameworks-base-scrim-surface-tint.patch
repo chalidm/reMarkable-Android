@@ -1,0 +1,424 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarInflaterView.java b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarInflaterView.java
+index 59bb2278..c0721afe 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarInflaterView.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarInflaterView.java
+@@ -21,11 +21,18 @@ import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_3BUTTON;
+ 
+ import android.annotation.Nullable;
+ import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
+ import android.content.res.Configuration;
++import android.content.res.Resources;
++import android.database.ContentObserver;
+ import android.graphics.drawable.Icon;
++import android.os.Handler;
+ import android.util.AttributeSet;
+ import android.util.Log;
+ import android.util.SparseArray;
++import android.os.UserHandle;
++import android.provider.Settings;
+ import android.view.Gravity;
+ import android.view.LayoutInflater;
+ import android.view.View;
+@@ -45,6 +52,7 @@ import com.android.systemui.recents.OverviewProxyService;
+ import com.android.systemui.shared.system.QuickStepContract;
+ 
+ import java.io.PrintWriter;
++import java.util.ArrayList;
+ import java.util.Objects;
+ 
+ public class NavigationBarInflaterView extends FrameLayout
+@@ -62,6 +70,34 @@ public class NavigationBarInflaterView extends FrameLayout
+     public static final String RECENT = "recent";
+     public static final String NAVSPACE = "space";
+     public static final String CLIPBOARD = "clipboard";
++    // Paper Pro: panel controls and a margin-note overlay, placed beside the
++    // usual three by config_navBarLayout. Neither can act here - the host's
++    // control socket is reachable only to the E-Ink Center's UID - so they
++    // broadcast to it and it does the work.
++    public static final String EINK_REFRESH = "eink_refresh";
++    public static final String EINK_PEN_REFRESH = "eink_pen_refresh";
++    public static final String EINK_MODE = "eink_mode";
++    public static final String EINK_FAST_INK = "eink_fast_ink";
++    public static final String MARGIN_NOTES = "margin_notes";
++    private static final String EINK_PACKAGE = "com.remarkable.eink.center";
++    private static final String EINK_RECEIVER =
++            "com.remarkable.eink.center.NavButtonReceiver";
++    private static final String EINK_ACTION_REFRESH =
++            "com.remarkable.eink.center.action.FULL_REFRESH";
++    private static final String EINK_ACTION_PEN_REFRESH =
++            "com.remarkable.eink.center.action.PEN_REFRESH_TOGGLE";
++    private static final String EINK_ACTION_QUICK_MODE =
++            "com.remarkable.eink.center.action.QUICK_MODE";
++    private static final String EINK_ACTION_FAST_INK =
++            "com.remarkable.eink.center.action.FAST_INK_TOGGLE";
++    private static final String FAST_INK_SETTING = "remarkable_fast_ink_active";
++    private static final String PEN_REFRESH_SETTING = "remarkable_pen_refresh_active";
++    private static final String MARGIN_PACKAGE = "com.remarkable.marginnotes";
++    private static final String MARGIN_RECEIVER =
++            "com.remarkable.marginnotes.NavToggleReceiver";
++    private static final String MARGIN_ACTION =
++            "com.remarkable.marginnotes.action.TOGGLE";
++    private static final String MARGIN_SETTING = "remarkable_margin_notes_active";
+     public static final String HOME_HANDLE = "home_handle";
+     public static final String KEY = "key";
+     public static final String LEFT = "left";
+@@ -101,12 +137,60 @@ public class NavigationBarInflaterView extends FrameLayout
+ 
+     private OverviewProxyService mOverviewProxyService;
+     private int mNavBarMode = NAV_BAR_MODE_3BUTTON;
++    private final ArrayList<KeyButtonView> mPenRefreshButtons = new ArrayList<>();
++    private final ArrayList<KeyButtonView> mFastInkButtons = new ArrayList<>();
++    private final ArrayList<KeyButtonView> mMarginNoteButtons = new ArrayList<>();
++    private final ContentObserver mPenRefreshObserver;
++    private final ContentObserver mFastInkObserver;
++    private final ContentObserver mMarginNotesObserver;
++    private boolean mPenRefreshObserverRegistered;
++    private boolean mFastInkObserverRegistered;
++    private boolean mMarginNotesObserverRegistered;
+ 
+     public NavigationBarInflaterView(Context context, AttributeSet attrs) {
+         super(context, attrs);
+         createInflaters();
+         mOverviewProxyService = Dependency.get(OverviewProxyService.class);
+         mNavBarMode = Dependency.get(NavigationModeController.class).addListener(this);
++        mPenRefreshObserver = new ContentObserver(new Handler(context.getMainLooper())) {
++            @Override public void onChange(boolean selfChange) {
++                updatePenRefreshButtons();
++            }
++        };
++        mFastInkObserver = new ContentObserver(new Handler(context.getMainLooper())) {
++            @Override public void onChange(boolean selfChange) {
++                updateFastInkButtons();
++            }
++        };
++        mMarginNotesObserver = new ContentObserver(new Handler(context.getMainLooper())) {
++            @Override public void onChange(boolean selfChange) {
++                updateMarginNoteButtons();
++            }
++        };
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        if (!mPenRefreshObserverRegistered) {
++            mContext.getContentResolver().registerContentObserver(
++                    Settings.Secure.getUriFor(PEN_REFRESH_SETTING), false,
++                    mPenRefreshObserver);
++            mPenRefreshObserverRegistered = true;
++        }
++        if (!mFastInkObserverRegistered) {
++            mContext.getContentResolver().registerContentObserver(
++                    Settings.Secure.getUriFor(FAST_INK_SETTING), false, mFastInkObserver);
++            mFastInkObserverRegistered = true;
++        }
++        if (!mMarginNotesObserverRegistered) {
++            mContext.getContentResolver().registerContentObserver(
++                    Settings.Secure.getUriFor(MARGIN_SETTING), false, mMarginNotesObserver);
++            mMarginNotesObserverRegistered = true;
++        }
++        updatePenRefreshButtons();
++        updateFastInkButtons();
++        updateMarginNoteButtons();
+     }
+ 
+     @VisibleForTesting
+@@ -153,6 +237,18 @@ public class NavigationBarInflaterView extends FrameLayout
+ 
+     @Override
+     protected void onDetachedFromWindow() {
++        if (mPenRefreshObserverRegistered) {
++            mContext.getContentResolver().unregisterContentObserver(mPenRefreshObserver);
++            mPenRefreshObserverRegistered = false;
++        }
++        if (mFastInkObserverRegistered) {
++            mContext.getContentResolver().unregisterContentObserver(mFastInkObserver);
++            mFastInkObserverRegistered = false;
++        }
++        if (mMarginNotesObserverRegistered) {
++            mContext.getContentResolver().unregisterContentObserver(mMarginNotesObserver);
++            mMarginNotesObserverRegistered = false;
++        }
+         Dependency.get(NavigationModeController.class).removeListener(this);
+         super.onDetachedFromWindow();
+     }
+@@ -379,6 +475,14 @@ public class NavigationBarInflaterView extends FrameLayout
+             v = inflater.inflate(R.layout.menu_ime, parent, false);
+         } else if (NAVSPACE.equals(button)) {
+             v = inflater.inflate(R.layout.nav_key_space, parent, false);
++        } else if (EINK_REFRESH.equals(button) || EINK_MODE.equals(button)) {
++            v = createEinkButton(EINK_REFRESH.equals(button), parent, inflater);
++        } else if (EINK_PEN_REFRESH.equals(button)) {
++            v = createPenRefreshButton(parent, inflater);
++        } else if (EINK_FAST_INK.equals(button)) {
++            v = createFastInkButton(parent, inflater);
++        } else if (MARGIN_NOTES.equals(button)) {
++            v = createMarginNotesButton(parent, inflater);
+         } else if (CLIPBOARD.equals(button)) {
+             v = inflater.inflate(R.layout.clipboard, parent, false);
+         } else if (CONTEXTUAL.equals(button)) {
+@@ -406,6 +510,139 @@ public class NavigationBarInflaterView extends FrameLayout
+         return v;
+     }
+ 
++    /**
++     * Builds one of the Paper Pro's e-ink buttons.
++     *
++     * It is an ordinary navigation-bar key view left without a key code, which
++     * is the documented way to get a plain clickable image out of it, and its
++     * icon is loaded from the E-Ink Center package - resources cannot be added
++     * to SystemUI from a runtime overlay, and the icon belongs with the code
++     * that acts on it anyway.
++     */
++    private View createEinkButton(boolean refresh, ViewGroup parent, LayoutInflater inflater) {
++        final View v = inflater.inflate(R.layout.custom_key, parent, false);
++        final KeyButtonView key = (KeyButtonView) v;
++        final String action = refresh ? EINK_ACTION_REFRESH : EINK_ACTION_QUICK_MODE;
++        final String icon = refresh ? "ic_nav_eink_refresh" : "ic_nav_eink_mode";
++        try {
++            final Resources einkResources =
++                    mContext.getPackageManager().getResourcesForApplication(EINK_PACKAGE);
++            final int id = einkResources.getIdentifier(icon, "drawable", EINK_PACKAGE);
++            if (id != 0) key.loadAsync(Icon.createWithResource(EINK_PACKAGE, id));
++        } catch (PackageManager.NameNotFoundException absent) {
++            // The panel still works without its buttons; an empty slot is a
++            // better failure than a navigation bar that will not inflate.
++            Log.w(TAG, "E-Ink Center is not installed; nav button has no icon");
++        }
++        key.setContentDescription(refresh ? "Refresh screen" : "Screen mode");
++        key.setOnClickListener(view -> {
++            final Intent intent = new Intent(action);
++            intent.setClassName(EINK_PACKAGE, EINK_RECEIVER);
++            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++            mContext.sendBroadcastAsUser(intent, UserHandle.CURRENT);
++        });
++        return v;
++    }
++
++    private View createFastInkButton(ViewGroup parent, LayoutInflater inflater) {
++        final KeyButtonView key = (KeyButtonView) inflater.inflate(
++                R.layout.custom_key, parent, false);
++        try {
++            final Resources einkResources =
++                    mContext.getPackageManager().getResourcesForApplication(EINK_PACKAGE);
++            final int id = einkResources.getIdentifier(
++                    "ic_nav_fast_ink", "drawable", EINK_PACKAGE);
++            if (id != 0) key.loadAsync(Icon.createWithResource(EINK_PACKAGE, id));
++        } catch (PackageManager.NameNotFoundException absent) {
++            Log.w(TAG, "E-Ink Center is not installed; fast-ink button has no icon");
++        }
++        key.setOnClickListener(view -> {
++            final Intent intent = new Intent(EINK_ACTION_FAST_INK);
++            intent.setClassName(EINK_PACKAGE, EINK_RECEIVER);
++            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++            mContext.sendBroadcastAsUser(intent, UserHandle.CURRENT);
++            key.postDelayed(this::updateFastInkButtons, 250);
++        });
++        mFastInkButtons.add(key);
++        updateFastInkButtons();
++        return key;
++    }
++
++    private View createPenRefreshButton(ViewGroup parent, LayoutInflater inflater) {
++        final KeyButtonView key = (KeyButtonView) inflater.inflate(
++                R.layout.custom_key, parent, false);
++        try {
++            final Resources einkResources =
++                    mContext.getPackageManager().getResourcesForApplication(EINK_PACKAGE);
++            final int id = einkResources.getIdentifier(
++                    "ic_nav_pen_refresh", "drawable", EINK_PACKAGE);
++            if (id != 0) key.loadAsync(Icon.createWithResource(EINK_PACKAGE, id));
++        } catch (PackageManager.NameNotFoundException absent) {
++            Log.w(TAG, "E-Ink Center is not installed; pen-refresh button has no icon");
++        }
++        key.setOnClickListener(view -> {
++            final Intent intent = new Intent(EINK_ACTION_PEN_REFRESH);
++            intent.setClassName(EINK_PACKAGE, EINK_RECEIVER);
++            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++            mContext.sendBroadcastAsUser(intent, UserHandle.CURRENT);
++            key.postDelayed(this::updatePenRefreshButtons, 250);
++        });
++        mPenRefreshButtons.add(key);
++        updatePenRefreshButtons();
++        return key;
++    }
++
++    private void updatePenRefreshButtons() {
++        final boolean active = Settings.Secure.getInt(mContext.getContentResolver(),
++                PEN_REFRESH_SETTING, 0) != 0;
++        for (KeyButtonView key : mPenRefreshButtons) {
++            key.setActivated(active);
++            key.setContentDescription(active ? "Pen refresh on" : "Pen refresh off");
++        }
++    }
++
++    private void updateFastInkButtons() {
++        final boolean active = Settings.Secure.getInt(mContext.getContentResolver(),
++                FAST_INK_SETTING, 0) != 0;
++        for (KeyButtonView key : mFastInkButtons) {
++            key.setActivated(active);
++            key.setContentDescription(active ? "Fast ink on" : "Fast ink off");
++        }
++    }
++
++    private View createMarginNotesButton(ViewGroup parent, LayoutInflater inflater) {
++        final KeyButtonView key = (KeyButtonView) inflater.inflate(
++                R.layout.custom_key, parent, false);
++        try {
++            final Resources resources =
++                    mContext.getPackageManager().getResourcesForApplication(MARGIN_PACKAGE);
++            final int id = resources.getIdentifier(
++                    "ic_nav_margin_notes", "drawable", MARGIN_PACKAGE);
++            if (id != 0) key.loadAsync(Icon.createWithResource(MARGIN_PACKAGE, id));
++        } catch (PackageManager.NameNotFoundException absent) {
++            Log.w(TAG, "Margin Notes is not installed; nav button has no icon");
++        }
++        key.setOnClickListener(view -> {
++            final Intent intent = new Intent(MARGIN_ACTION);
++            intent.setClassName(MARGIN_PACKAGE, MARGIN_RECEIVER);
++            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++            mContext.sendBroadcastAsUser(intent, UserHandle.CURRENT);
++            key.postDelayed(this::updateMarginNoteButtons, 250);
++        });
++        mMarginNoteButtons.add(key);
++        updateMarginNoteButtons();
++        return key;
++    }
++
++    private void updateMarginNoteButtons() {
++        final boolean active = Settings.Secure.getInt(mContext.getContentResolver(),
++                MARGIN_SETTING, 0) != 0;
++        for (KeyButtonView key : mMarginNoteButtons) {
++            key.setActivated(active);
++            key.setContentDescription(active ? "Margin notes on" : "Margin notes off");
++        }
++    }
++
+     public static String extractImage(String buttonSpec) {
+         if (!buttonSpec.contains(KEY_IMAGE_DELIM)) {
+             return null;
+@@ -464,6 +701,9 @@ public class NavigationBarInflaterView extends FrameLayout
+     }
+ 
+     private void clearViews() {
++        mPenRefreshButtons.clear();
++        mFastInkButtons.clear();
++        mMarginNoteButtons.clear();
+         clearDispatcherViews();
+         clearAllChildren(mHorizontal.findViewById(R.id.nav_buttons));
+         clearAllChildren(mVertical.findViewById(R.id.nav_buttons));
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+index c7277935..4d547871 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+@@ -1473,6 +1473,9 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+                 android.R.attr.colorBackgroundFloating).getDefaultColor();
+         int accent = Utils.getColorAccent(mScrimBehind.getContext()).getDefaultColor();
+         mColors.setMainColor(background);
++        for (ScrimState state : ScrimState.values()) {
++            state.setSurfaceTint(background);
++        }
+         mColors.setSecondaryColor(accent);
+         mColors.setSupportsDarkText(
+                 ColorUtils.calculateContrast(mColors.getMainColor(), Color.WHITE) > 4.5);
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimState.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimState.java
+index 7b202831..09154dc7 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimState.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimState.java
+@@ -76,13 +76,13 @@ public enum ScrimState {
+             }
+             mFrontTint = Color.BLACK;
+             mBehindTint = Color.BLACK;
+-            mNotifTint = mClipQsScrim ? Color.BLACK : Color.TRANSPARENT;
++            mNotifTint = mClipQsScrim ? mSurfaceTint : Color.TRANSPARENT;
+ 
+             mFrontAlpha = 0;
+             mBehindAlpha = mClipQsScrim ? 1 : mScrimBehindAlphaKeyguard;
+             mNotifAlpha = mClipQsScrim ? mScrimBehindAlphaKeyguard : 0;
+             if (mClipQsScrim) {
+-                updateScrimColor(mScrimBehind, 1f /* alpha */, Color.BLACK);
++                updateScrimColor(mScrimBehind, 1f /* alpha */, mSurfaceTint);
+             }
+         }
+     },
+@@ -146,10 +146,10 @@ public enum ScrimState {
+             mBehindAlpha = mClipQsScrim ? 1 : mDefaultScrimAlpha;
+             mNotifAlpha = 1f;
+             mFrontAlpha = 0f;
+-            mBehindTint = mClipQsScrim ? Color.TRANSPARENT : Color.BLACK;
++            mBehindTint = mClipQsScrim ? Color.TRANSPARENT : mSurfaceTint;
+ 
+             if (mClipQsScrim) {
+-                updateScrimColor(mScrimBehind, 1f /* alpha */, Color.BLACK);
++                updateScrimColor(mScrimBehind, 1f /* alpha */, mSurfaceTint);
+             }
+         }
+     },
+@@ -251,7 +251,7 @@ public enum ScrimState {
+                     && !fromAod;
+ 
+             mFrontTint = Color.TRANSPARENT;
+-            mBehindTint = Color.BLACK;
++            mBehindTint = mSurfaceTint;
+             mBlankScreen = false;
+ 
+             if (mDisplayRequiresBlanking && previousState == ScrimState.AOD) {
+@@ -266,7 +266,7 @@ public enum ScrimState {
+             }
+ 
+             if (mClipQsScrim) {
+-                updateScrimColor(mScrimBehind, 1f /* alpha */, Color.BLACK);
++                updateScrimColor(mScrimBehind, 1f /* alpha */, mSurfaceTint);
+             }
+         }
+     },
+@@ -275,8 +275,8 @@ public enum ScrimState {
+         @Override
+         public void prepare(ScrimState previousState) {
+             mFrontTint = Color.TRANSPARENT;
+-            mBehindTint = Color.BLACK;
+-            mNotifTint = mClipQsScrim ? Color.BLACK : Color.TRANSPARENT;
++            mBehindTint = mSurfaceTint;
++            mNotifTint = mClipQsScrim ? mSurfaceTint : Color.TRANSPARENT;
+ 
+             mFrontAlpha = 0;
+             mBehindAlpha = mClipQsScrim ? 1 : 0;
+@@ -285,7 +285,7 @@ public enum ScrimState {
+             mBlankScreen = false;
+ 
+             if (mClipQsScrim) {
+-                updateScrimColor(mScrimBehind, 1f /* alpha */, Color.BLACK);
++                updateScrimColor(mScrimBehind, 1f /* alpha */, mSurfaceTint);
+             }
+         }
+     };
+@@ -318,6 +318,16 @@ public enum ScrimState {
+     boolean mKeyguardFadingAway;
+     long mKeyguardFadingAwayDuration;
+     boolean mClipQsScrim;
++    /**
++     * Colour to use where a scrim is acting as the shade's own surface rather than as a
++     * dimming layer over content underneath it.  AOSP hardcodes Color.BLACK for both roles,
++     * which is fine on a phone but not on a device whose entire UI is ink on paper: it left
++     * the quick-settings panel a black sheet that no runtime resource overlay could reach,
++     * because these are Java constants rather than resources.  ScrimController keeps this in
++     * sync with colorBackgroundFloating, so the surface follows the theme (and therefore the
++     * device overlay) while the genuine dimming and screen-blanking scrims stay black.
++     */
++    int mSurfaceTint = Color.BLACK;
+ 
+     public void init(ScrimView scrimInFront, ScrimView scrimBehind, DozeParameters dozeParameters,
+             DockManager dockManager) {
+@@ -438,6 +448,10 @@ public enum ScrimState {
+         mKeyguardFadingAwayDuration = duration;
+     }
+ 
++    public void setSurfaceTint(int tint) {
++        mSurfaceTint = tint;
++    }
++
+     public void setClipQsScrim(boolean clipsQsScrim) {
+         mClipQsScrim = clipsQsScrim;
+     }

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Paper Pro-only GC600 acceleration. The Move has no 3D GPU and never
+# merges this fragment.
+CONFIG_DRM_ETNAVIV=m
+CONFIG_DRM_ETNAVIV_THERMAL=y

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "key_root": "/absolute/path/outside/all/source-trees/remarkable-android-release-keys",
+  "requirements_sha256": "REPLACE_WITH_THE_64_CHARACTER_SIGNING_REQUIREMENTS_SHA256",
+  "apk_certificates": {
+    "REPLACE_WITH_SOURCE_KEY_ID": {
+      "key_base": "apk/REPLACE_WITH_PRIVATE_KEY_BASENAME",
+      "certificate_sha256": "REPLACE_WITH_THE_64_CHARACTER_DER_CERTIFICATE_SHA256"
+    }
+  },
+  "apex_payload_keys": {
+    "REPLACE_WITH_APEX_FILENAME": {
+      "private_key": "apex/REPLACE_WITH_PRIVATE_KEY_FILENAME.pem",
+      "public_key_sha256": "REPLACE_WITH_THE_64_CHARACTER_PUBLIC_KEY_SHA256"
+    }
+  },
+  "avb_keys": {},
+  "presigned_packages": [
+    "REVIEW_AND_REPLACE_WITH_EACH_INTENTIONALLY_PRESIGNED_PACKAGE"
+  ]
+}

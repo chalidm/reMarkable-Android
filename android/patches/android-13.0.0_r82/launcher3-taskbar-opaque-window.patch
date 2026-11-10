@@ -1,0 +1,22 @@
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+index a779d44..05ec38f 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+@@ -244,6 +244,17 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+         mLastRequestedNonFullscreenHeight = getDefaultTaskbarWindowHeight();
+         mWindowLayoutParams =
+                 createDefaultWindowLayoutParams(TYPE_NAVIGATION_BAR_PANEL, WINDOW_TITLE);
++        // A persistent taskbar on this panel is a painted navigation strip that
++        // already publishes an opaque background, not a transient bar floating
++        // over application content. Saying so lets SurfaceFlinger hand the
++        // composer HWC_BLENDING_NONE, which is what allows the strip to be kept
++        // on the panel between frames instead of being recomposited with every
++        // application frame. Only this window is changed: the shared helper also
++        // builds the voice-interaction and navigation-button overlay windows,
++        // which genuinely do blend.
++        if (!DisplayController.isTransientTaskbar(this)) {
++            mWindowLayoutParams.format = PixelFormat.OPAQUE;
++        }
+ 
+         // Initialize controllers after all are constructed.
+         mControllers.init(sharedState);

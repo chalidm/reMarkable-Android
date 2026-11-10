@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -u
+
+pid_file=/run/remarkable-android/displayd.pid
+standby_request=/run/remarkable-android/standby-request
+
+# Put the standby artwork on the panel and wait until the display daemon says it
+# is there. An e-ink panel keeps showing its last image for the whole sleep.
+# The daemon acknowledges by removing the request file after the full-colour
+# waveform has settled; match sleepd's eight-second bounded wait rather than
+# freezing displayd halfway through that final panel pass.
+show_standby() {
+    printf 'show\n' > "$standby_request" 2>/dev/null || return
+    for _ in $(seq 1 80); do
+        [[ -e "$standby_request" ]] || return
+        sleep 0.1
+    done
+}
+
+# The session broker owns the container's frozen state during a stock session.
+# Suspending must not thaw a guest it deliberately froze, and must not paint
+# Android's standby artwork over xochitl's screen.
+session_state=android
+[ -r /run/rm-session/state ] && read -r session_state < /run/rm-session/state
+[ -n "$session_state" ] || session_state=android
+
+case "${1:-}" in
+    pre)
+        [ "$session_state" = android ] || { sync; exit 0; }
+        show_standby
+        # Never freeze the guest here. Android's native wake locks are bridged
+        # to rm-android-sleepd; pausing runc can strand a held blocker and also
+        # makes every later runc exec hang until an unrelated thaw.
+        sync
+        ;;
+    post)
+        # Before anything session-specific: a resume from hibernation passed
+        # through U-Boot, which counted it as another attempt of this root.
+        # An already acknowledged boot gets its acknowledgement back; stock's
+        # own hook for this is masked with the other stock boot writers.
+        /usr/lib/remarkable-android/restore-boot-acknowledgement || true
+        [ "$session_state" = android ] || exit 0
+        # Drop any pending request and force a full refresh, which repaints
+        # whatever the guest is showing now and so clears the artwork.
+        rm -f "$standby_request"
+        if [[ -r "$pid_file" ]]; then
+            display_pid="$(tr -d '\n' < "$pid_file")"
+            if [[ "$display_pid" =~ ^[0-9]+$ && "$display_pid" -gt 1 ]]; then
+                kill -USR1 "$display_pid" 2>/dev/null || true
+            fi
+        fi
+        ;;
+esac

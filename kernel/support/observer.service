@@ -1,0 +1,20 @@
+[Unit]
+Description=Temporary retained startup evidence producer
+DefaultDependencies=no
+After=systemd-journald.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/remarkable-android/support-startup-r13
+StandardOutput=null
+StandardError=null
+TimeoutStopSec=8
+KillMode=control-group
+Nice=10
+MemoryMax=32M
+TasksMax=16
+
+[Install]
+WantedBy=sysinit.target

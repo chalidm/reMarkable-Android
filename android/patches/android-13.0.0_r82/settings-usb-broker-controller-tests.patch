@@ -1,0 +1,66 @@
+diff --git a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleControllerTest.java b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleControllerTest.java
+index 8c8431d..aeb5311 100644
+--- a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleControllerTest.java
++++ b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsDataRoleControllerTest.java
+@@ -129,6 +129,13 @@ public class UsbDetailsDataRoleControllerTest {
+         assertThat(mPreference.isEnabled()).isFalse();
+     }
+ 
++    @Test
++    public void isAvailable_hostBrokered_shouldHideHostOwnedRole() {
++        when(mUsbBackend.isHostBrokeredUsb()).thenReturn(true);
++
++        assertThat(mDetailsDataRoleController.isAvailable()).isFalse();
++    }
++
+     @Test
+     public void onClickDevice_hostEnabled_shouldSetDevice() {
+         mDetailsDataRoleController.displayPreference(mScreen);
+diff --git a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsControllerTest.java b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsControllerTest.java
+index ae7e66a..b19fb66 100644
+--- a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsControllerTest.java
++++ b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsControllerTest.java
+@@ -126,6 +126,25 @@ public class UsbDetailsFunctionsControllerTest {
+         assertThat(mPreferenceCategory.isEnabled()).isFalse();
+     }
+ 
++    @Test
++    public void displayRefresh_hostBrokeredWithoutPort_keepsMtpAndNoneEnabled() {
++        when(mUsbBackend.isHostBrokeredUsb()).thenReturn(true);
++        when(mUsbBackend.areFunctionsSupported(UsbManager.FUNCTION_MTP)).thenReturn(true);
++        when(mUsbBackend.areFunctionsSupported(UsbManager.FUNCTION_NONE)).thenReturn(true);
++
++        mDetailsFunctionsController.refresh(false, UsbManager.FUNCTION_NONE,
++                /* powerRole= */ 0, /* dataRole= */ 0);
++
++        List<SelectorWithWidgetPreference> prefs = getRadioPreferences();
++        assertThat(prefs).hasSize(2);
++        assertThat(prefs.get(0).isEnabled()).isTrue();
++        assertThat(prefs.get(1).isEnabled()).isTrue();
++        assertThat(prefs.get(0).getKey())
++                .isEqualTo(UsbBackend.usbFunctionsToString(UsbManager.FUNCTION_MTP));
++        assertThat(prefs.get(1).getKey())
++                .isEqualTo(UsbBackend.usbFunctionsToString(UsbManager.FUNCTION_NONE));
++    }
++
+     @Test
+     public void displayRefresh_onlyMidiAllowed_shouldCreateOnlyMidiPref() {
+         when(mUsbBackend.areFunctionsSupported(UsbManager.FUNCTION_MIDI)).thenReturn(true);
+diff --git a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleControllerTest.java b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleControllerTest.java
+index aa62741..a149c43 100644
+--- a/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleControllerTest.java
++++ b/tests/robotests/src/com/android/settings/connecteddevice/usb/UsbDetailsPowerRoleControllerTest.java
+@@ -133,6 +133,13 @@ public class UsbDetailsPowerRoleControllerTest {
+                 mDetailsPowerRoleController.getPreferenceKey())).isEqualTo(mPreference);
+     }
+ 
++    @Test
++    public void isAvailable_hostBrokered_shouldHideHostOwnedRole() {
++        when(mUsbBackend.isHostBrokeredUsb()).thenReturn(true);
++
++        assertThat(mDetailsPowerRoleController.isAvailable()).isFalse();
++    }
++
+     @Test
+     public void displayRefresh_notSupported_shouldRemove() {
+         mDetailsPowerRoleController.displayPreference(mScreen);

@@ -1,0 +1,231 @@
+diff --git a/packages/SystemUI/res/layout/status_bar.xml b/packages/SystemUI/res/layout/status_bar.xml
+index 64aa629b..a56a97d7 100644
+--- a/packages/SystemUI/res/layout/status_bar.xml
++++ b/packages/SystemUI/res/layout/status_bar.xml
+@@ -64,46 +64,57 @@
+             <FrameLayout
+                 android:id="@+id/status_bar_start_side_content"
+                 android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
++                android:layout_height="match_parent"
+                 android:clipChildren="false">
+ 
+-                <include layout="@layout/heads_up_status_bar_layout" />
+-
+-                <!-- The alpha of the start side is controlled by PhoneStatusBarTransitions, and the
+-                     individual views are controlled by StatusBarManager disable flags DISABLE_CLOCK
+-                     and DISABLE_NOTIFICATION_ICONS, respectively -->
+-                <LinearLayout
+-                    android:id="@+id/status_bar_start_side_except_heads_up"
+-                    android:layout_height="wrap_content"
+-                    android:layout_width="match_parent"
++                <view
++                    class="com.android.systemui.statusbar.phone.PhoneStatusBarView$ScaledContentView"
++                    android:layout_width="wrap_content"
++                    android:layout_height="match_parent"
+                     android:clipChildren="false">
+-                    <ViewStub
+-                        android:id="@+id/operator_name"
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="match_parent"
+-                        android:layout="@layout/operator_name" />
+ 
+-                    <com.android.systemui.statusbar.policy.Clock
+-                        android:id="@+id/clock"
++                    <FrameLayout
+                         android:layout_width="wrap_content"
+                         android:layout_height="match_parent"
+-                        android:textAppearance="@style/TextAppearance.StatusBar.Clock"
+-                        android:singleLine="true"
+-                        android:paddingStart="@dimen/status_bar_left_clock_starting_padding"
+-                        android:paddingEnd="@dimen/status_bar_left_clock_end_padding"
+-                        android:gravity="center_vertical|start"
+-                    />
+-
+-                    <include layout="@layout/ongoing_call_chip" />
+-
+-                    <com.android.systemui.statusbar.AlphaOptimizedFrameLayout
+-                        android:id="@+id/notification_icon_area"
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="match_parent"
+-                        android:orientation="horizontal"
+-                        android:clipChildren="false"/>
+-
+-                </LinearLayout>
++                        android:clipChildren="false">
++
++                        <include layout="@layout/heads_up_status_bar_layout" />
++
++                        <!-- The alpha of the start side is controlled by PhoneStatusBarTransitions,
++                             and the individual views are controlled by StatusBarManager disable
++                             flags DISABLE_CLOCK and DISABLE_NOTIFICATION_ICONS, respectively. -->
++                        <LinearLayout
++                            android:id="@+id/status_bar_start_side_except_heads_up"
++                            android:layout_height="match_parent"
++                            android:layout_width="match_parent"
++                            android:clipChildren="false">
++                            <ViewStub
++                                android:id="@+id/operator_name"
++                                android:layout_width="wrap_content"
++                                android:layout_height="match_parent"
++                                android:layout="@layout/operator_name" />
++
++                            <com.android.systemui.statusbar.policy.Clock
++                                android:id="@+id/clock"
++                                android:layout_width="wrap_content"
++                                android:layout_height="match_parent"
++                                android:textAppearance="@style/TextAppearance.StatusBar.Clock"
++                                android:singleLine="true"
++                                android:paddingStart="@dimen/status_bar_left_clock_starting_padding"
++                                android:paddingEnd="@dimen/status_bar_left_clock_end_padding"
++                                android:gravity="center_vertical|start" />
++
++                            <include layout="@layout/ongoing_call_chip" />
++
++                            <com.android.systemui.statusbar.AlphaOptimizedFrameLayout
++                                android:id="@+id/notification_icon_area"
++                                android:layout_width="wrap_content"
++                                android:layout_height="match_parent"
++                                android:orientation="horizontal"
++                                android:clipChildren="false" />
++                        </LinearLayout>
++                    </FrameLayout>
++                </view>
+             </FrameLayout>
+         </FrameLayout>
+ 
+@@ -137,14 +148,28 @@
+                 android:gravity="center_vertical|end"
+                 android:clipChildren="false">
+ 
+-                <include
+-                    android:id="@+id/user_switcher_container"
++                <view
++                    class="com.android.systemui.statusbar.phone.PhoneStatusBarView$ScaledContentView"
+                     android:layout_width="wrap_content"
+-                    android:layout_height="wrap_content"
+-                    android:layout_marginEnd="@dimen/status_bar_user_chip_end_margin"
+-                    layout="@layout/status_bar_user_chip_container" />
++                    android:layout_height="match_parent"
++                    android:clipChildren="false">
+ 
+-                <include layout="@layout/system_icons" />
++                    <LinearLayout
++                        android:layout_width="wrap_content"
++                        android:layout_height="match_parent"
++                        android:orientation="horizontal"
++                        android:gravity="center_vertical|end"
++                        android:clipChildren="false">
++                        <include
++                            android:id="@+id/user_switcher_container"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginEnd="@dimen/status_bar_user_chip_end_margin"
++                            layout="@layout/status_bar_user_chip_container" />
++
++                        <include layout="@layout/system_icons" />
++                    </LinearLayout>
++                </view>
+             </com.android.keyguard.AlphaOptimizedLinearLayout>
+         </FrameLayout>
+     </LinearLayout>
+diff --git a/packages/SystemUI/res/values/dimens.xml b/packages/SystemUI/res/values/dimens.xml
+index adc4c555..4093848b 100644
+--- a/packages/SystemUI/res/values/dimens.xml
++++ b/packages/SystemUI/res/values/dimens.xml
+@@ -16,6 +16,10 @@
+ */
+ -->
+ <resources>
++    <!-- Scoped to PhoneStatusBarView's collapsed-bar wrappers. Device overlays may enlarge the
++         compact bar without changing the same clock and icon resources reused by the shade. -->
++    <item name="collapsed_status_bar_content_scale" format="float" type="dimen">1.0</item>
++
+     <!-- Recommended minimum clickable element dimension -->
+     <dimen name="min_clickable_item_size">48dp</dimen>
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
+index d546a847..f9822b89 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
+@@ -202,6 +202,80 @@ public class PhoneStatusBarView extends FrameLayout {
+         updateStatusBarHeight();
+     }
+ 
++    /**
++     * Reserves the transformed bounds of one collapsed-bar content group while laying its single
++     * child out at the original AOSP size. Keeping the ID-bearing outer containers unchanged is
++     * important: status-bar controllers cast those views to their original concrete classes.
++     */
++    public static final class ScaledContentView extends FrameLayout {
++        private float mContentScale = 1f;
++        private int mUnscaledMeasuredWidth;
++        private int mUnscaledMeasuredHeight;
++
++        public ScaledContentView(Context context) {
++            this(context, null);
++        }
++
++        public ScaledContentView(Context context, AttributeSet attrs) {
++            super(context, attrs);
++            setClipChildren(false);
++            setClipToPadding(false);
++            updateContentScale();
++        }
++
++        @Override
++        protected void onConfigurationChanged(Configuration newConfig) {
++            super.onConfigurationChanged(newConfig);
++            updateContentScale();
++            requestLayout();
++        }
++
++        private void updateContentScale() {
++            mContentScale = Math.max(1f,
++                    getResources().getFloat(R.dimen.collapsed_status_bar_content_scale));
++        }
++
++        private static int unscaledMeasureSpec(int measureSpec, float scale) {
++            final int mode = MeasureSpec.getMode(measureSpec);
++            final int size = Math.round(MeasureSpec.getSize(measureSpec) / scale);
++            return MeasureSpec.makeMeasureSpec(size, mode);
++        }
++
++        @Override
++        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++            if (getChildCount() == 0) {
++                setMeasuredDimension(0, 0);
++                return;
++            }
++            final View content = getChildAt(0);
++            content.measure(
++                    unscaledMeasureSpec(widthMeasureSpec, mContentScale),
++                    unscaledMeasureSpec(heightMeasureSpec, mContentScale));
++            mUnscaledMeasuredWidth = content.getMeasuredWidth();
++            mUnscaledMeasuredHeight = content.getMeasuredHeight();
++            final int scaledWidth = (int) Math.ceil(mUnscaledMeasuredWidth * mContentScale);
++            final int scaledHeight = (int) Math.ceil(mUnscaledMeasuredHeight * mContentScale);
++            setMeasuredDimension(
++                    resolveSizeAndState(scaledWidth, widthMeasureSpec,
++                            content.getMeasuredState()),
++                    resolveSizeAndState(scaledHeight, heightMeasureSpec,
++                            content.getMeasuredState() << MEASURED_HEIGHT_STATE_SHIFT));
++        }
++
++        @Override
++        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++            if (getChildCount() == 0) {
++                return;
++            }
++            final View content = getChildAt(0);
++            content.layout(0, 0, mUnscaledMeasuredWidth, mUnscaledMeasuredHeight);
++            content.setPivotX(0f);
++            content.setPivotY(0f);
++            content.setScaleX(mContentScale);
++            content.setScaleY(mContentScale);
++        }
++    }
++
+     private void updateStatusBarHeight() {
+         final int waterfallTopInset =
+                 mDisplayCutout == null ? 0 : mDisplayCutout.getWaterfallInsets().top;

@@ -1,0 +1,714 @@
+diff --git a/quickstep/AndroidManifest.xml b/quickstep/AndroidManifest.xml
+index 8e1baba..4836f8f 100644
+--- a/quickstep/AndroidManifest.xml
++++ b/quickstep/AndroidManifest.xml
+@@ -20,7 +20,16 @@
+ 
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+      xmlns:tools="http://schemas.android.com/tools"
+-     package="com.android.launcher3">
++     package="com.android.launcher3"
++     android:versionCode="39"
++     android:versionName="13-rm4">
++
++    <!-- InkLauncher is signed by the same product key. This narrow permission
++         lets it announce that its home frame has settled without exposing a
++         general refresh trigger to third-party apps. -->
++    <permission
++        android:name="com.android.launcher3.permission.REQUEST_EINK_REFRESH"
++        android:protectionLevel="signature" />
+ 
+     <uses-permission android:name="android.permission.BROADCAST_CLOSE_SYSTEM_DIALOGS" />
+     <uses-permission android:name="android.permission.CONTROL_REMOTE_APP_TRANSITION_ANIMATIONS"/>
+@@ -129,6 +138,15 @@
+             </intent-filter>
+         </activity>
+ 
++        <receiver
++            android:name="com.android.launcher3.taskbar.NavbarButtonsViewController$HomeSettledReceiver"
++            android:exported="true"
++            android:permission="com.android.launcher3.permission.REQUEST_EINK_REFRESH">
++            <intent-filter>
++                <action android:name="com.remarkable.inklauncher.action.HOME_SETTLED" />
++            </intent-filter>
++        </receiver>
++
+     </application>
+ 
+ </manifest>
+diff --git a/quickstep/res/layout/taskbar.xml b/quickstep/res/layout/taskbar.xml
+index 94388b4..180b828 100644
+--- a/quickstep/res/layout/taskbar.xml
++++ b/quickstep/res/layout/taskbar.xml
+@@ -41,16 +41,34 @@
+         android:layout_height="wrap_content"
+         android:layout_gravity="bottom" >
+ 
+-        <FrameLayout
+-            android:id="@+id/start_contextual_buttons"
++        <!-- Keep device controls and transient start-side controls in one
++             flow so an IME switcher can never overlap the e-ink group. -->
++        <LinearLayout
+             android:layout_width="wrap_content"
+             android:layout_height="match_parent"
+-            android:paddingStart="@dimen/taskbar_contextual_button_padding"
+-            android:paddingEnd="@dimen/taskbar_contextual_button_padding"
+-            android:paddingTop="@dimen/taskbar_contextual_padding_top"
++            android:orientation="horizontal"
+             android:gravity="center_vertical"
+-            android:layout_gravity="start"/>
++            android:layout_gravity="start">
++
++            <LinearLayout
++                android:id="@+id/start_nav_buttons"
++                android:layout_width="wrap_content"
++                android:layout_height="match_parent"
++                android:orientation="horizontal"
++                android:gravity="center_vertical"/>
++
++            <FrameLayout
++                android:id="@+id/start_contextual_buttons"
++                android:layout_width="wrap_content"
++                android:layout_height="match_parent"
++                android:paddingStart="@dimen/taskbar_contextual_button_padding"
++                android:paddingEnd="@dimen/taskbar_contextual_button_padding"
++                android:paddingTop="@dimen/taskbar_contextual_padding_top"
++                android:gravity="center_vertical"/>
++        </LinearLayout>
+ 
++        <!-- Stock navigation stays at the opposite edge from the device
++             controls instead of interleaving both button families. -->
+         <LinearLayout
+             android:id="@+id/end_nav_buttons"
+             android:layout_width="wrap_content"
+@@ -77,4 +95,4 @@
+         android:clipToOutline="true"
+         android:layout_gravity="bottom"/>
+ 
+-</com.android.launcher3.taskbar.TaskbarDragLayer>
+\ No newline at end of file
++</com.android.launcher3.taskbar.TaskbarDragLayer>
+diff --git a/quickstep/res/layout/transient_taskbar.xml b/quickstep/res/layout/transient_taskbar.xml
+index 62c6933..5bdc74d 100644
+--- a/quickstep/res/layout/transient_taskbar.xml
++++ b/quickstep/res/layout/transient_taskbar.xml
+@@ -44,15 +44,29 @@
+         android:layout_height="wrap_content"
+         android:layout_gravity="bottom" >
+ 
+-        <FrameLayout
+-            android:id="@+id/start_contextual_buttons"
++        <LinearLayout
+             android:layout_width="wrap_content"
+             android:layout_height="match_parent"
+-            android:paddingStart="@dimen/taskbar_contextual_button_padding"
+-            android:paddingEnd="@dimen/taskbar_contextual_button_padding"
+-            android:paddingTop="@dimen/taskbar_contextual_padding_top"
++            android:orientation="horizontal"
+             android:gravity="center_vertical"
+-            android:layout_gravity="start"/>
++            android:layout_gravity="start">
++
++            <LinearLayout
++                android:id="@+id/start_nav_buttons"
++                android:layout_width="wrap_content"
++                android:layout_height="match_parent"
++                android:orientation="horizontal"
++                android:gravity="center_vertical"/>
++
++            <FrameLayout
++                android:id="@+id/start_contextual_buttons"
++                android:layout_width="wrap_content"
++                android:layout_height="match_parent"
++                android:paddingStart="@dimen/taskbar_contextual_button_padding"
++                android:paddingEnd="@dimen/taskbar_contextual_button_padding"
++                android:paddingTop="@dimen/taskbar_contextual_padding_top"
++                android:gravity="center_vertical"/>
++        </LinearLayout>
+ 
+         <LinearLayout
+             android:id="@+id/end_nav_buttons"
+@@ -80,4 +94,4 @@
+         android:clipToOutline="true"
+         android:layout_gravity="bottom"/>
+ 
+-</com.android.launcher3.taskbar.TaskbarDragLayer>
+\ No newline at end of file
++</com.android.launcher3.taskbar.TaskbarDragLayer>
+diff --git a/quickstep/res/values/colors.xml b/quickstep/res/values/colors.xml
+index 3cc9c15..270293a 100644
+--- a/quickstep/res/values/colors.xml
++++ b/quickstep/res/values/colors.xml
+@@ -24,11 +24,14 @@
+     <color name="all_apps_prediction_row_separator_dark">#3cffffff</color>
+ 
+     <!-- Taskbar -->
++    <!-- Paper Pro uses the three-button taskbar as a permanent navigation
++         strip. Use literal ink instead of alpha-blended greys; the renderer
++         supplies the matching literal paper background. -->
+     <color name="taskbar_nav_icon_selection_ripple">#E0E0E0</color>
+-    <color name="taskbar_nav_icon_light_color">#ffffff</color>
++    <color name="taskbar_nav_icon_light_color">#000000</color>
+     <!-- The dark navigation button color is only used in the rare cases that taskbar isn't drawing
+     its background and the underlying app has requested dark buttons. -->
+-    <color name="taskbar_nav_icon_dark_color">#99000000</color>
++    <color name="taskbar_nav_icon_dark_color">#000000</color>
+     <color name="taskbar_stashed_handle_light_color">#EBffffff</color>
+     <color name="taskbar_stashed_handle_dark_color">#99000000</color>
+ 
+@@ -100,4 +103,4 @@
+ 
+     <!-- Turn on work apps button -->
+     <color name="work_turn_on_stroke">?androidprv:attr/colorAccentPrimaryVariant</color>
+-</resources>
+\ No newline at end of file
++</resources>
+diff --git a/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java b/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+index a713ff5..7726668 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+@@ -46,14 +46,18 @@ import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_Q
+ import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_SCREEN_PINNING;
+ import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_VOICE_INTERACTION_WINDOW_SHOWING;
+ 
+-import android.animation.ArgbEvaluator;
+ import android.animation.ObjectAnimator;
+ import android.annotation.DrawableRes;
+ import android.annotation.IdRes;
+ import android.annotation.LayoutRes;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
+ import android.content.pm.ActivityInfo.Config;
++import android.content.pm.PackageManager;
+ import android.content.res.ColorStateList;
+ import android.content.res.Resources;
++import android.database.ContentObserver;
+ import android.graphics.Color;
+ import android.graphics.Point;
+ import android.graphics.Rect;
+@@ -64,6 +68,9 @@ import android.graphics.drawable.PaintDrawable;
+ import android.graphics.drawable.RotateDrawable;
+ import android.inputmethodservice.InputMethodService;
+ import android.os.Handler;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.util.Log;
+ import android.util.Property;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
+@@ -109,6 +116,31 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+ 
+     private final Rect mTempRect = new Rect();
+ 
++    // Paper Pro e-ink controls. The taskbar cannot reach the host's control
++    // socket, so these buttons broadcast to the package that can.
++    private static final String TAG = "TaskbarNavButtons";
++    private static final String EINK_PACKAGE = "com.remarkable.eink.center";
++    private static final String EINK_RECEIVER =
++            "com.remarkable.eink.center.NavButtonReceiver";
++    private static final String EINK_ACTION_REFRESH =
++            "com.remarkable.eink.center.action.FULL_REFRESH";
++    private static final String EINK_ACTION_QUICK_MODE =
++            "com.remarkable.eink.center.action.QUICK_MODE";
++    private static final String EINK_ACTION_FAST_INK =
++            "com.remarkable.eink.center.action.FAST_INK_TOGGLE";
++    private static final String EINK_ACTION_PEN_REFRESH =
++            "com.remarkable.eink.center.action.PEN_REFRESH_TOGGLE";
++    private static final String FAST_INK_SETTING = "remarkable_fast_ink_active";
++    private static final String PEN_REFRESH_SETTING = "remarkable_pen_refresh_active";
++    private static final String MARGIN_PACKAGE = "com.remarkable.marginnotes";
++    private static final String MARGIN_RECEIVER =
++            "com.remarkable.marginnotes.NavToggleReceiver";
++    private static final String MARGIN_ACTION =
++            "com.remarkable.marginnotes.action.TOGGLE";
++    private static final String MARGIN_SETTING = "remarkable_margin_notes_active";
++    public static final String ACTION_HOME_SETTLED =
++            "com.remarkable.inklauncher.action.HOME_SETTLED";
++
+     private static final int FLAG_SWITCHER_SHOWING = 1 << 0;
+     private static final int FLAG_IME_VISIBLE = 1 << 1;
+     private static final int FLAG_ROTATION_BUTTON_VISIBLE = 1 << 2;
+@@ -144,6 +176,7 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+ 
+     private final TaskbarActivityContext mContext;
+     private final FrameLayout mNavButtonsView;
++    private final LinearLayout mEinkButtonContainer;
+     private final LinearLayout mNavButtonContainer;
+     // Used for IME+A11Y buttons
+     private final ViewGroup mEndContextualContainer;
+@@ -197,10 +230,17 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+             this::onComputeInsetsForSeparateWindow;
+     private final RecentsHitboxExtender mHitboxExtender = new RecentsHitboxExtender();
+     private ImageView mRecentsButton;
++    private ImageView mPenRefreshButton;
++    private ImageView mFastInkButton;
++    private ImageView mMarginNotesButton;
++    private ContentObserver mPenRefreshObserver;
++    private ContentObserver mFastInkObserver;
++    private ContentObserver mMarginNotesObserver;
+ 
+     public NavbarButtonsViewController(TaskbarActivityContext context, FrameLayout navButtonsView) {
+         mContext = context;
+         mNavButtonsView = navButtonsView;
++        mEinkButtonContainer = mNavButtonsView.findViewById(R.id.start_nav_buttons);
+         mNavButtonContainer = mNavButtonsView.findViewById(R.id.end_nav_buttons);
+         mEndContextualContainer = mNavButtonsView.findViewById(R.id.end_contextual_buttons);
+         mStartContextualContainer = mNavButtonsView.findViewById(R.id.start_contextual_buttons);
+@@ -289,9 +329,17 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+             updateButtonLayoutSpacing();
+             updateStateForFlag(FLAG_SMALL_SCREEN, isPhoneButtonNavMode(mContext));
+ 
+-            mPropertyHolders.add(new StatePropertyHolder(
+-                    mControllers.taskbarDragLayerController.getNavbarBackgroundAlpha(),
+-                    flags -> (flags & FLAG_ONLY_BACK_FOR_BOUNCER_VISIBLE) != 0));
++            // This port uses the taskbar as its permanent eight-button
++            // navigation strip. Let that strip own an opaque background in
++            // every app and on Home; otherwise Launcher fades it away on
++            // Home and leaves the icon colour dependent on the previously
++            // focused app's navigation-bar appearance.
++            // No StatePropertyHolder here: its initial state assumes an
++            // enabled predicate has already been applied, while AnimatedFloat
++            // itself starts at zero. Seed the value without invoking its
++            // callback because TaskbarDragLayerController.init() runs after
++            // this method; that init publishes the combined alpha normally.
++            mControllers.taskbarDragLayerController.getNavbarBackgroundAlpha().value = 1;
+ 
+             // Rotation button
+             RotationButton rotationButton = new RotationButtonImpl(
+@@ -347,6 +395,15 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+     private void initButtons(ViewGroup navContainer, ViewGroup endContainer,
+             TaskbarNavButtonController navButtonController) {
+ 
++        // Paper Pro controls form their own start-aligned group. Keeping them
++        // out of navContainer prevents them from interleaving with Android's
++        // back/home/recents group at the opposite edge.
++        addEinkButton(mEinkButtonContainer, true);
++        addPenRefreshButton(mEinkButtonContainer);
++        addFastInkButton(mEinkButtonContainer);
++        addEinkButton(mEinkButtonContainer, false);
++        addMarginNotesButton(mEinkButtonContainer);
++
+         mBackButton = addButton(R.drawable.ic_sysbar_back, BUTTON_BACK,
+                 mNavButtonContainer, mControllers.navButtonController, R.id.back);
+         mBackButtonAlpha = new MultiValueAlpha(mBackButton, NUM_ALPHA_CHANNELS);
+@@ -453,6 +510,9 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+         }
+         parseSystemUiFlags(systemUiStateFlags);
+         applyState();
++        // Re-evaluate whether Launcher3's own monochrome surface or the
++        // framework-owned surface is currently behind the buttons.
++        updateNavButtonColor();
+         if (skipAnim) {
+             mPropertyHolders.forEach(StatePropertyHolder::endAnimation);
+         }
+@@ -629,19 +689,12 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+     }
+ 
+     private void updateNavButtonColor() {
+-        final ArgbEvaluator argbEvaluator = ArgbEvaluator.getInstance();
+-        final int sysUiNavButtonIconColor = (int) argbEvaluator.evaluate(
+-                mTaskbarNavButtonDarkIntensity.value,
+-                mLightIconColor,
+-                mDarkIconColor);
+-        // Override the color from framework if nav buttons are over an opaque Taskbar surface.
+-        final int iconColor = (int) argbEvaluator.evaluate(
+-                mOnBackgroundNavButtonColorOverrideMultiplier.value
+-                        * Math.max(
+-                                mOnTaskbarBackgroundNavButtonColorOverride.value,
+-                                mSlideInViewVisibleNavButtonColorOverride.value),
+-                sysUiNavButtonIconColor,
+-                mOnBackgroundIconColor);
++        // In three-button mode this controller also forces the taskbar's
++        // navbar background opaque, and the Paper Pro resource overlay makes
++        // it pure white. Use one exact black foreground for every control;
++        // app-provided light/dark appearance flags can then neither lower the
++        // contrast nor leak from the previous task into Home.
++        final int iconColor = mDarkIconColor;
+         for (ImageView button : mAllButtons) {
+             button.setImageTintList(ColorStateList.valueOf(iconColor));
+         }
+@@ -666,6 +719,167 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+         return buttonView;
+     }
+ 
++    /**
++     * Adds one of the Paper Pro's e-ink buttons to the taskbar.
++     *
++     * The taskbar cannot drive the panel itself - the host's control socket is
++     * reachable only to the E-Ink Center's UID - so the button broadcasts and
++     * that package acts. Its icon comes from there too, for the same reason
++     * the code does: the two belong together, and the taskbar has no resource
++     * of its own for a concept it does not own.
++     */
++    private void addEinkButton(ViewGroup parent, boolean refresh) {
++        final String iconName = refresh ? "ic_nav_eink_refresh" : "ic_nav_eink_mode";
++        final String action = refresh ? EINK_ACTION_REFRESH : EINK_ACTION_QUICK_MODE;
++        final ImageView buttonView = addButton(parent, View.generateViewId(),
++                R.layout.taskbar_nav_button);
++        try {
++            final Resources einkResources =
++                    mContext.getPackageManager().getResourcesForApplication(EINK_PACKAGE);
++            final int id = einkResources.getIdentifier(iconName, "drawable", EINK_PACKAGE);
++            if (id != 0) buttonView.setImageDrawable(einkResources.getDrawable(id, null));
++        } catch (PackageManager.NameNotFoundException | Resources.NotFoundException absent) {
++            // Better an empty slot than a taskbar that fails to build.
++            Log.w(TAG, "E-Ink Center is not installed; taskbar button has no icon");
++        }
++        buttonView.setContentDescription(refresh ? "Refresh screen" : "Screen mode");
++        buttonView.setOnClickListener(view -> sendEinkAction(action));
++    }
++
++    private void addFastInkButton(ViewGroup parent) {
++        mFastInkButton = addButton(parent, View.generateViewId(),
++                R.layout.taskbar_nav_button);
++        try {
++            final Resources einkResources =
++                    mContext.getPackageManager().getResourcesForApplication(EINK_PACKAGE);
++            final int id = einkResources.getIdentifier(
++                    "ic_nav_fast_ink", "drawable", EINK_PACKAGE);
++            if (id != 0) mFastInkButton.setImageDrawable(einkResources.getDrawable(id, null));
++        } catch (PackageManager.NameNotFoundException | Resources.NotFoundException absent) {
++            Log.w(TAG, "E-Ink Center is not installed; fast-ink button has no icon");
++        }
++        mFastInkButton.setOnClickListener(view -> {
++            sendEinkAction(EINK_ACTION_FAST_INK);
++            mFastInkButton.postDelayed(this::updateFastInkButton, 250);
++        });
++        updateFastInkButton();
++        mFastInkObserver = new ContentObserver(new Handler(mContext.getMainLooper())) {
++            @Override public void onChange(boolean selfChange) {
++                updateFastInkButton();
++            }
++        };
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(FAST_INK_SETTING), false, mFastInkObserver);
++    }
++
++    private void addPenRefreshButton(ViewGroup parent) {
++        mPenRefreshButton = addButton(parent, View.generateViewId(),
++                R.layout.taskbar_nav_button);
++        try {
++            final Resources einkResources =
++                    mContext.getPackageManager().getResourcesForApplication(EINK_PACKAGE);
++            final int id = einkResources.getIdentifier(
++                    "ic_nav_pen_refresh", "drawable", EINK_PACKAGE);
++            if (id != 0)
++                mPenRefreshButton.setImageDrawable(einkResources.getDrawable(id, null));
++        } catch (PackageManager.NameNotFoundException | Resources.NotFoundException absent) {
++            Log.w(TAG, "E-Ink Center is not installed; pen-refresh button has no icon");
++        }
++        mPenRefreshButton.setOnClickListener(view -> {
++            sendEinkAction(EINK_ACTION_PEN_REFRESH);
++            mPenRefreshButton.postDelayed(this::updatePenRefreshButton, 250);
++        });
++        updatePenRefreshButton();
++        mPenRefreshObserver = new ContentObserver(new Handler(mContext.getMainLooper())) {
++            @Override public void onChange(boolean selfChange) {
++                updatePenRefreshButton();
++            }
++        };
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(PEN_REFRESH_SETTING), false, mPenRefreshObserver);
++    }
++
++    private void updatePenRefreshButton() {
++        if (mPenRefreshButton == null) return;
++        final boolean active = Settings.Secure.getInt(mContext.getContentResolver(),
++                PEN_REFRESH_SETTING, 0) != 0;
++        mPenRefreshButton.setActivated(active);
++        mPenRefreshButton.setContentDescription(
++                active ? "Pen refresh on" : "Pen refresh off");
++    }
++
++    private void updateFastInkButton() {
++        if (mFastInkButton == null) return;
++        final boolean active = Settings.Secure.getInt(mContext.getContentResolver(),
++                FAST_INK_SETTING, 0) != 0;
++        mFastInkButton.setActivated(active);
++        mFastInkButton.setContentDescription(active ? "Fast ink on" : "Fast ink off");
++    }
++
++    private void addMarginNotesButton(ViewGroup parent) {
++        mMarginNotesButton = addButton(parent, View.generateViewId(),
++                R.layout.taskbar_nav_button);
++        try {
++            final Resources resources =
++                    mContext.getPackageManager().getResourcesForApplication(MARGIN_PACKAGE);
++            final int id = resources.getIdentifier(
++                    "ic_nav_margin_notes", "drawable", MARGIN_PACKAGE);
++            if (id != 0) mMarginNotesButton.setImageDrawable(resources.getDrawable(id, null));
++        } catch (PackageManager.NameNotFoundException | Resources.NotFoundException absent) {
++            Log.w(TAG, "Margin Notes is not installed; taskbar button has no icon");
++        }
++        mMarginNotesButton.setOnClickListener(view -> {
++            final Intent intent = new Intent(MARGIN_ACTION);
++            intent.setClassName(MARGIN_PACKAGE, MARGIN_RECEIVER);
++            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++            mContext.sendBroadcastAsUser(intent, UserHandle.CURRENT);
++            mMarginNotesButton.postDelayed(this::updateMarginNotesButton, 250);
++        });
++        updateMarginNotesButton();
++        mMarginNotesObserver = new ContentObserver(new Handler(mContext.getMainLooper())) {
++            @Override public void onChange(boolean selfChange) {
++                updateMarginNotesButton();
++            }
++        };
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(MARGIN_SETTING), false, mMarginNotesObserver);
++    }
++
++    private void updateMarginNotesButton() {
++        if (mMarginNotesButton == null) return;
++        final boolean active = Settings.Secure.getInt(mContext.getContentResolver(),
++                MARGIN_SETTING, 0) != 0;
++        mMarginNotesButton.setActivated(active);
++        mMarginNotesButton.setContentDescription(
++                active ? "Margin notes on" : "Margin notes off");
++    }
++
++    private void sendEinkAction(String action) {
++        final Intent intent = new Intent(action);
++        intent.setClassName(EINK_PACKAGE, EINK_RECEIVER);
++        intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++        mContext.sendBroadcastAsUser(intent, UserHandle.CURRENT);
++    }
++
++    /** Signer-protected bridge from InkLauncher to the already-authorized
++     * taskbar process. Keeping host access in E-Ink Center preserves the
++     * existing socket boundary. */
++    public static final class HomeSettledReceiver extends BroadcastReceiver {
++        @Override public void onReceive(Context context, Intent received) {
++            if (received == null || !ACTION_HOME_SETTLED.equals(received.getAction())) return;
++            final Intent refresh = new Intent(EINK_ACTION_REFRESH);
++            refresh.setClassName(EINK_PACKAGE, EINK_RECEIVER);
++            // Home owns an endpoint request, not the navbar's immediate
++            // manual-refresh contract. This lets displayd merge it with a
++            // simultaneous SystemUI or motion terminal clean.
++            refresh.putExtra("settled", true);
++            refresh.putExtra("home_settled", true);
++            refresh.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++            context.sendBroadcastAsUser(refresh, UserHandle.CURRENT);
++            Log.i(TAG, "forwarded settled InkLauncher full refresh");
++        }
++    }
++
+     private ImageView addButton(ViewGroup parent, @IdRes int id, @LayoutRes int layoutId) {
+         ImageView buttonView = (ImageView) mContext.getLayoutInflater()
+                 .inflate(layoutId, parent, false);
+@@ -717,6 +931,11 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+         DeviceProfile dp = mContext.getDeviceProfile();
+         Resources res = mContext.getResources();
+         boolean isInSetup = !mContext.isUserSetupComplete();
++        final int spaceInBetween =
++                res.getDimensionPixelSize(R.dimen.taskbar_button_space_inbetween);
++        // The custom group remains consistently spaced in setup and kids mode
++        // as well as the ordinary three-button configuration.
++        applyButtonSpacing(mEinkButtonContainer, spaceInBetween);
+         // TODO(b/244231596) we're getting the incorrect kidsMode value in small-screen
+         boolean isInKidsMode = mContext.isNavBarKidsModeActive();
+ 
+@@ -829,27 +1048,48 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+             navButtonParams.setMarginEnd(navMarginEnd);
+             mNavButtonContainer.setLayoutParams(navButtonParams);
+ 
+-            // Add the spaces in between the nav buttons
+-            int spaceInBetween = res.getDimensionPixelSize(R.dimen.taskbar_button_space_inbetween);
+-            for (int i = 0; i < mNavButtonContainer.getChildCount(); i++) {
+-                View navButton = mNavButtonContainer.getChildAt(i);
+-                LinearLayout.LayoutParams buttonLayoutParams =
+-                        (LinearLayout.LayoutParams) navButton.getLayoutParams();
+-                buttonLayoutParams.weight = 0;
+-                if (i == 0) {
+-                    buttonLayoutParams.setMarginEnd(spaceInBetween / 2);
+-                } else if (i == mNavButtonContainer.getChildCount() - 1) {
+-                    buttonLayoutParams.setMarginStart(spaceInBetween / 2);
+-                } else {
+-                    buttonLayoutParams.setMarginStart(spaceInBetween / 2);
+-                    buttonLayoutParams.setMarginEnd(spaceInBetween / 2);
+-                }
+-            }
++            // Mirror the stock group's computed outer margin exactly. The
++            // start-side controls live inside a horizontal wrapper, so their
++            // own start margin is the matching distance from the screen edge.
++            final LinearLayout.LayoutParams einkButtonParams =
++                    (LinearLayout.LayoutParams) mEinkButtonContainer.getLayoutParams();
++            einkButtonParams.setMarginStart(navMarginEnd);
++            mEinkButtonContainer.setLayoutParams(einkButtonParams);
++
++            // Space each edge group independently. This keeps the three
++            // custom controls left-aligned and back/home/recents right-aligned
++            // without introducing a large touch target between the groups.
++            applyButtonSpacing(mNavButtonContainer, spaceInBetween);
+         }
+ 
+     }
+ 
++    private static void applyButtonSpacing(LinearLayout container, int spacing) {
++        final int last = container.getChildCount() - 1;
++        for (int i = 0; i <= last; i++) {
++            final View button = container.getChildAt(i);
++            final LinearLayout.LayoutParams params =
++                    (LinearLayout.LayoutParams) button.getLayoutParams();
++            params.weight = 0;
++            params.setMarginStart(i == 0 ? 0 : spacing / 2);
++            params.setMarginEnd(i == last ? 0 : spacing / 2);
++            button.setLayoutParams(params);
++        }
++    }
++
+     public void onDestroy() {
++        if (mPenRefreshObserver != null) {
++            mContext.getContentResolver().unregisterContentObserver(mPenRefreshObserver);
++            mPenRefreshObserver = null;
++        }
++        if (mFastInkObserver != null) {
++            mContext.getContentResolver().unregisterContentObserver(mFastInkObserver);
++            mFastInkObserver = null;
++        }
++        if (mMarginNotesObserver != null) {
++            mContext.getContentResolver().unregisterContentObserver(mMarginNotesObserver);
++            mMarginNotesObserver = null;
++        }
+         mPropertyHolders.clear();
+         mControllers.rotationButtonController.unregisterListeners();
+         if (mFloatingRotationButton != null) {
+@@ -857,6 +1097,7 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+         }
+ 
+         moveNavButtonsBackToTaskbarWindow();
++        mEinkButtonContainer.removeAllViews();
+         mNavButtonContainer.removeAllViews();
+         mEndContextualContainer.removeAllViews();
+         mStartContextualContainer.removeAllViews();
+@@ -926,6 +1167,11 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+         pw.println(prefix + "\tmState=" + getStateString(mState));
+         pw.println(prefix + "\tmLightIconColor=" + Integer.toHexString(mLightIconColor));
+         pw.println(prefix + "\tmDarkIconColor=" + Integer.toHexString(mDarkIconColor));
++        pw.println(prefix + "\tmTaskbarBackgroundColorOverride="
++                + (mOnBackgroundNavButtonColorOverrideMultiplier.value
++                        * Math.max(
++                                mOnTaskbarBackgroundNavButtonColorOverride.value,
++                                mSlideInViewVisibleNavButtonColorOverride.value)));
+         pw.println(prefix + "\tmFloatingRotationButtonBounds=" + mFloatingRotationButtonBounds);
+         pw.println(prefix + "\tmSysuiStateFlags=" + QuickStepContract.getSystemUiStateString(
+                 mSysuiStateFlags));
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt
+index 0215a3f..699cf5c 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt
+@@ -67,7 +67,12 @@ class TaskbarBackgroundRenderer(context: TaskbarActivityContext) {
+         context.resources.getDimensionPixelSize(R.dimen.taskbar_stashed_handle_height)
+ 
+     init {
+-        paint.color = context.getColor(R.color.taskbar_background)
++        // This port uses the three-button taskbar as a permanent navigation
++        // strip. A dynamic neutral here can resolve to grey independently of
++        // the icon appearance, producing low contrast in both apps and Home.
++        // Keep the actual rendered surface literal paper white; the navbar
++        // controller keeps it opaque and tints every control literal black.
++        paint.color = Color.WHITE
+         paint.flags = Paint.ANTI_ALIAS_FLAG
+         paint.style = Paint.Style.FILL
+ 
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java
+index a3e6814..bb7d0b4 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java
+@@ -177,6 +177,12 @@ public class TaskbarView extends FrameLayout implements FolderIcon.FolderIconPar
+     @Override
+     public void onDeviceProfileChanged(DeviceProfile dp) {
+         mShouldTryStartAlign = mActivityContext.isThreeButtonNav() && dp.startAlignTaskbar;
++        // This device shows only the app drawer in the icon row - the
++        // navigation buttons are centred on their own - so the row is always
++        // aligned to the start regardless of the stock profile's preference.
++        if (getResources().getBoolean(R.bool.taskbar_show_app_drawer_only)) {
++            mShouldTryStartAlign = true;
++        }
+     }
+ 
+     @Override
+@@ -235,6 +241,25 @@ public class TaskbarView extends FrameLayout implements FolderIcon.FolderIconPar
+      * Inflates/binds the Hotseat views to show in the Taskbar given their ItemInfos.
+      */
+     protected void updateHotseatItems(ItemInfo[] hotseatItemInfos) {
++        // The taskbar here carries the app drawer and nothing else: pinned and
++        // recently used apps are deliberately absent, because the row shares
++        // its width with six centred navigation buttons and app icons under
++        // those buttons is exactly the collision this avoids. Emptying the
++        // item list keeps the stock layout path intact - the alternative,
++        // shrinking the hotseat to zero icons through the device profile,
++        // divides by the icon count and crashes the launcher.
++        if (getResources().getBoolean(R.bool.taskbar_show_app_drawer_only)) {
++            hotseatItemInfos = new ItemInfo[0];
++        }
++        // With the icon row empty the all-apps button would sit alone at the
++        // start, opposite a centred set of navigation buttons - an asymmetry
++        // that reads as a mistake. The home screen is the app drawer on this
++        // device, so the button is dropped and the bar carries navigation only.
++        if (getResources().getBoolean(R.bool.taskbar_hide_all_apps_button)
++                && mAllAppsButton != null) {
++            removeView(mAllAppsButton);
++            mAllAppsButton = null;
++        }
+         int nextViewIndex = 0;
+         int numViewsAnimated = 0;
+ 
+diff --git a/res/values/config.xml b/res/values/config.xml
+index 5a6698b..a7d3f0b 100644
+--- a/res/values/config.xml
++++ b/res/values/config.xml
+@@ -217,4 +217,16 @@
+     <!-- Whether the floating rotation button should be on the left/right in the device's natural
+          orientation -->
+     <bool name="floating_rotation_button_position_left">true</bool>
++
++    <!-- Number of navigation buttons the taskbar reserves room for, so the
++         hotseat can be centred in what is left. Stock is back, home and
++         recents; a device that adds buttons overrides this. -->
++    <integer name="taskbar_nav_button_count">3</integer>
++
++    <!-- When set, the taskbar's icon row holds only the all-apps button:
++         no pinned hotseat items and no recently used apps. -->
++    <bool name="taskbar_show_app_drawer_only">false</bool>
++
++    <!-- When set, the taskbar carries no all-apps button. -->
++    <bool name="taskbar_hide_all_apps_button">false</bool>
+ </resources>
+diff --git a/src/com/android/launcher3/DeviceProfile.java b/src/com/android/launcher3/DeviceProfile.java
+index 86c9f16..babf3f6 100644
+--- a/src/com/android/launcher3/DeviceProfile.java
++++ b/src/com/android/launcher3/DeviceProfile.java
+@@ -503,13 +503,28 @@ public class DeviceProfile {
+             inlineNavButtonsEndSpacingPx =
+                     res.getDimensionPixelSize(inv.inlineNavButtonsEndSpacing);
+             /*
+-             * 3 nav buttons +
++             * Nav buttons +
+              * Spacing between nav buttons +
+              * Space at the end for contextual buttons
++             *
++             * This device adds three e-ink buttons to the usual three, so the
++             * count is a resource rather than a literal: the hotseat is
++             * centred in what is left over, and an offset that still assumed
++             * three left the app icons running underneath the extra buttons.
+              */
+-            hotseatBarEndOffset = 3 * res.getDimensionPixelSize(R.dimen.taskbar_nav_buttons_size)
+-                    + 2 * res.getDimensionPixelSize(R.dimen.taskbar_button_space_inbetween)
+-                    + inlineNavButtonsEndSpacingPx;
++            if (res.getBoolean(R.bool.taskbar_show_app_drawer_only)) {
++                // The navigation buttons are centred and the icon row holds
++                // only the app drawer at the start, so there is nothing at the
++                // end for the row to keep clear of.
++                hotseatBarEndOffset = inlineNavButtonsEndSpacingPx;
++            } else {
++                final int navButtonCount = res.getInteger(R.integer.taskbar_nav_button_count);
++                hotseatBarEndOffset =
++                        navButtonCount * res.getDimensionPixelSize(R.dimen.taskbar_nav_buttons_size)
++                        + (navButtonCount - 1)
++                                * res.getDimensionPixelSize(R.dimen.taskbar_button_space_inbetween)
++                        + inlineNavButtonsEndSpacingPx;
++            }
+         } else {
+             inlineNavButtonsEndSpacingPx = 0;
+             hotseatBarEndOffset = 0;

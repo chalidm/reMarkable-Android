@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome replacement for the Material system palette, using pure black
+     ink on pure white paper. SystemUI's dynamic theming is
+     disabled by the SystemUI overlay and stale fabricated palettes are
+     retired at boot by the companion, so these static ramps are what every
+     DeviceDefault theme, SystemUI and Settings resolve at runtime.
+
+     Device-verified tuning: every readable tone is pure black (or pure white
+     on dark surfaces); exactly three utility greys survive for structure —
+     #e6e6e6 (containers), #cccccc (dividers/tracks), #999999 (outlines) —
+     because those are geometry, not text, and must stay distinguishable from
+     both paper and ink after bilevel dithering. -->
+<resources>
+    <!-- Dark-theme foregrounds, forced to ink.
+
+         Several system surfaces are built on the *dark* DeviceDefault theme
+         even though this port paints them white — the quick-settings panel is
+         the clearest case: Theme.SystemUI.QuickSettings inherits
+         Theme.DeviceDefault (not .Light), so its text and icons resolve to
+         white while the palette above makes the shade itself white. The result
+         is an unreadable white-on-white control centre. Since the palette
+         leaves no genuinely dark surface anywhere in this UI, the dark-theme
+         foreground tones are collapsed to black rather than trying to re-theme
+         each surface individually. -->
+    <color name="foreground_material_dark">#ff000000</color>
+    <color name="primary_text_default_material_dark">#ff000000</color>
+    <color name="secondary_text_default_material_dark">#ff000000</color>
+
+    <!-- Dark-theme *surfaces*, forced to paper, for the same reason.
+
+         colorBackgroundFloating on the dark DeviceDefault theme is what paints
+         the notification/quick-settings scrim (ScrimController.updateThemeColors
+         reads it), and it resolves through background_floating_device_default_dark
+         -> background_device_default_dark -> system_neutral1_900, which this
+         palette makes pure black.  A screen capture of the expanded shade
+         measured 81% #000000 because of it. -->
+    <color name="background_device_default_dark">#ffffffff</color>
+    <color name="background_floating_device_default_dark">#ffffffff</color>
+
+    <!-- colorAccentPrimary, i.e. the fill of an *active* quick-settings tile.
+         The panel is colour e-ink, so the active state is carried by hue rather
+         than by a second grey: yellow reads as "on" at a glance and keeps the
+         black textColorOnAccent (system_neutral1_900) perfectly legible.
+
+         Note the interaction with the host compositor: when it picks a
+         monochrome waveform it desaturates by Rec.601 luminance, and yellow
+         flattens to ~226 - close enough to paper that the hue cue is lost.  The
+         inactive tile is therefore a distinctly darker muted grey (#b8b8b8,
+         luminance 184, set in the SystemUI overlay), so the two tile states stay
+         apart on a mono refresh and gain the hue cue on a colour one. -->
+    <color name="accent_primary_device_default">#ffff00</color>
+
+    <color name="system_neutral1_0">#ffffff</color>
+    <color name="system_neutral1_10">#ffffff</color>
+    <color name="system_neutral1_50">#ffffff</color>
+    <color name="system_neutral1_100">#ffffff</color>
+    <color name="system_neutral1_200">#cccccc</color>
+    <color name="system_neutral1_300">#999999</color>
+    <color name="system_neutral1_400">#000000</color>
+    <color name="system_neutral1_500">#000000</color>
+    <color name="system_neutral1_600">#000000</color>
+    <color name="system_neutral1_700">#000000</color>
+    <color name="system_neutral1_800">#000000</color>
+    <color name="system_neutral1_900">#000000</color>
+    <color name="system_neutral1_1000">#000000</color>
+
+    <color name="system_neutral2_0">#ffffff</color>
+    <color name="system_neutral2_10">#ffffff</color>
+    <color name="system_neutral2_50">#ffffff</color>
+    <color name="system_neutral2_100">#ffffff</color>
+    <color name="system_neutral2_200">#cccccc</color>
+    <color name="system_neutral2_300">#999999</color>
+    <color name="system_neutral2_400">#000000</color>
+    <color name="system_neutral2_500">#000000</color>
+    <color name="system_neutral2_600">#000000</color>
+    <color name="system_neutral2_700">#000000</color>
+    <color name="system_neutral2_800">#000000</color>
+    <color name="system_neutral2_900">#000000</color>
+    <color name="system_neutral2_1000">#000000</color>
+
+    <color name="system_accent1_0">#ffffff</color>
+    <color name="system_accent1_10">#ffffff</color>
+    <color name="system_accent1_50">#ffffff</color>
+    <color name="system_accent1_100">#e6e6e6</color>
+    <color name="system_accent1_200">#cccccc</color>
+    <color name="system_accent1_300">#000000</color>
+    <color name="system_accent1_400">#000000</color>
+    <color name="system_accent1_500">#000000</color>
+    <color name="system_accent1_600">#000000</color>
+    <color name="system_accent1_700">#000000</color>
+    <color name="system_accent1_800">#000000</color>
+    <color name="system_accent1_900">#000000</color>
+    <color name="system_accent1_1000">#000000</color>
+
+    <color name="system_accent2_0">#ffffff</color>
+    <color name="system_accent2_10">#ffffff</color>
+    <color name="system_accent2_50">#ffffff</color>
+    <color name="system_accent2_100">#e6e6e6</color>
+    <color name="system_accent2_200">#cccccc</color>
+    <color name="system_accent2_300">#000000</color>
+    <color name="system_accent2_400">#000000</color>
+    <color name="system_accent2_500">#000000</color>
+    <color name="system_accent2_600">#000000</color>
+    <color name="system_accent2_700">#000000</color>
+    <color name="system_accent2_800">#000000</color>
+    <color name="system_accent2_900">#000000</color>
+    <color name="system_accent2_1000">#000000</color>
+
+    <color name="system_accent3_0">#ffffff</color>
+    <color name="system_accent3_10">#ffffff</color>
+    <color name="system_accent3_50">#ffffff</color>
+    <color name="system_accent3_100">#e6e6e6</color>
+    <color name="system_accent3_200">#cccccc</color>
+    <color name="system_accent3_300">#000000</color>
+    <color name="system_accent3_400">#000000</color>
+    <color name="system_accent3_500">#000000</color>
+    <color name="system_accent3_600">#000000</color>
+    <color name="system_accent3_700">#000000</color>
+    <color name="system_accent3_800">#000000</color>
+    <color name="system_accent3_900">#000000</color>
+    <color name="system_accent3_1000">#000000</color>
+
+    <!-- The DeviceDefault text color state lists modulate these tones with
+         alpha for secondary/tertiary/disabled states, which is exactly the
+         grey soup a bilevel panel cannot render. Replace the state lists
+         with flat ink: every text role is pure black on light surfaces and
+         pure white on dark ones for maximum panel contrast. -->
+    <color name="text_color_primary_device_default_light">#ff000000</color>
+    <color name="text_color_secondary_device_default_light">#ff000000</color>
+    <color name="text_color_tertiary_device_default_light">#ff000000</color>
+    <!-- The primary and secondary dark roles are overridden as state lists in
+         res/color/ instead - that is the form the theme attribute resolves, and
+         declaring both here is a duplicate-resource error.  Tertiary already
+         lands on ink (system_neutral2_400) so it needs no state list. -->
+    <color name="text_color_tertiary_device_default_dark">#ff000000</color>
+
+    <!-- colorControlHighlight in every Material/DeviceDefault theme. A ripple
+         is an animated translucent wash; on a bilevel panel it renders as a
+         grey smear, so touch feedback is removed rather than tinted. -->
+    <color name="ripple_material_light">#00000000</color>
+    <color name="ripple_material_dark">#00000000</color>
+</resources>

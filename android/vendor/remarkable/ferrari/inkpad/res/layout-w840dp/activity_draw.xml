@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One toolbar, then the page. The controls sit in a single row because the
+     panel is wide enough to hold them and every row spent on chrome is a row
+     taken from the drawing surface. Colours and nibs are filled in by the
+     activity so their swatches can be drawn at their true size. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/paper">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/toolbar_height"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="@dimen/toolbar_padding"
+        android:paddingEnd="@dimen/toolbar_padding"
+        android:background="@color/paper">
+
+        <TextView
+            android:id="@+id/page_previous"
+            style="@style/ToolButton"
+            android:text="@string/page_previous" />
+
+        <TextView
+            android:id="@+id/page_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="@dimen/page_label_width"
+            android:gravity="center"
+            android:textColor="@color/ink"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/page_next"
+            style="@style/ToolButton"
+            android:text="@string/page_next" />
+
+        <TextView
+            android:id="@+id/page_add"
+            style="@style/ToolButton"
+            android:text="@string/page_add" />
+
+        <View
+            android:layout_width="@dimen/group_gap"
+            android:layout_height="1dp" />
+
+        <LinearLayout
+            android:id="@+id/colour_row"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+
+        <View
+            android:layout_width="@dimen/group_gap"
+            android:layout_height="1dp" />
+
+        <LinearLayout
+            android:id="@+id/nib_row"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+
+        <View
+            android:layout_width="@dimen/group_gap"
+            android:layout_height="1dp" />
+
+        <TextView
+            android:id="@+id/eraser_button"
+            style="@style/ToolButton"
+            android:text="@string/tool_erase" />
+
+        <TextView
+            android:id="@+id/undo_button"
+            style="@style/ToolButton"
+            android:text="@string/tool_undo" />
+
+        <TextView
+            android:id="@+id/clear_button"
+            style="@style/ToolButton"
+            android:text="@string/tool_clear" />
+
+        <!-- Pushes the diagnostics to the far edge, away from the controls. -->
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/fast_button"
+            style="@style/ToolButton"
+            android:text="@string/tool_fast_ink" />
+
+        <TextView
+            android:id="@+id/stats_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="@dimen/stats_width"
+            android:paddingStart="8dp"
+            android:gravity="end|center_vertical"
+            android:textColor="@color/ink_soft"
+            android:textSize="12sp"
+            android:text="@string/stats_idle" />
+    </LinearLayout>
+
+    <!-- A rule, not a shadow: gradients band badly on an e-ink panel. -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:background="@color/ink" />
+
+    <com.remarkable.inkpad.PadView
+        android:id="@+id/pad"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+</LinearLayout>

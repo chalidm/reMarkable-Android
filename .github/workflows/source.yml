@@ -1,0 +1,40 @@
+name: Port source
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The publication gate scans all available Git history.
+          persist-credentials: false
+      - name: Install host-test dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang cmake g++ libjpeg-dev make shellcheck
+      - name: Build and test the host components
+        run: make test
+      - name: Check display callback lifetimes with AddressSanitizer
+        env:
+          ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0
+        run: |
+          cmake -S . -B build/host-asan \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            '-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O1 -g -fsanitize=address' \
+            '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -g -fsanitize=address' \
+            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address \
+            -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address
+          cmake --build build/host-asan --parallel 2 --target \
+            rm-displayd-test rm-frame-demo rm-launch-frame-test \
+            rm-color-scroll-frame-test rm-startup-fake-quill
+          ctest --test-dir build/host-asan --output-on-failure \
+            -R '^rm-(displayd-smoke-tests|displayd-panel-failure-tests|startup-release-tests)$'
+      - name: Verify the publishable source boundary
+        run: make verify-source

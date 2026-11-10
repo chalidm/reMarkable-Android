@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stepper for a continuous value that still repaints the panel on every
+     change: each press is exactly one small update, unlike a dragged slider. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/stepper"
+    android:layout_width="172dp"
+    android:layout_height="56dp"
+    android:orientation="horizontal"
+    android:background="@drawable/segment_container"
+    android:clipToOutline="true">
+
+    <TextView
+        android:id="@+id/stepper_notice"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:text="@string/not_used_short"
+        android:textColor="@android:color/black"
+        android:textSize="14sp"
+        android:singleLine="true"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/stepper_body"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+    <TextView
+        android:id="@+id/stepper_minus"
+        android:layout_width="48dp"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:text="@string/stepper_minus"
+        android:textColor="@android:color/black"
+        android:textSize="22sp"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <View
+        android:id="@+id/stepper_divider_start"
+        android:layout_width="2dp"
+        android:layout_height="match_parent"
+        android:background="@drawable/segment_divider" />
+
+    <TextView
+        android:id="@+id/stepper_value"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:textColor="@android:color/black"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:singleLine="true" />
+
+    <View
+        android:id="@+id/stepper_divider_end"
+        android:layout_width="2dp"
+        android:layout_height="match_parent"
+        android:background="@drawable/segment_divider" />
+
+    <TextView
+        android:id="@+id/stepper_plus"
+        android:layout_width="48dp"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:text="@string/stepper_plus"
+        android:textColor="@android:color/black"
+        android:textSize="22sp"
+        android:clickable="true"
+        android:focusable="true" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Label colour inside a fill that inverts when activated. An unavailable
+     control fills nothing, so its chosen label must stay ink. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@android:color/black" />
+    <item android:state_activated="true" android:color="@android:color/white" />
+    <item android:color="@android:color/black" />
+</selector>

@@ -1,0 +1,58 @@
+[Unit]
+Description=reMarkable Android host-control broker
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+After=local-fs.target rm-android-sleepd.service rm-android-displayd.service
+Before=rm-android-container.service
+# Standby artwork and XOVI preferences live under encrypted /home; a write
+# before that mount would land in the tmpfs-backed /var overlay instead.
+RequiresMountsFor=/home/root/.local/share/remarkable-android
+Wants=rm-android-sleepd.service rm-android-displayd.service
+StartLimitIntervalSec=120
+StartLimitBurst=3
+StartLimitAction=reboot
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/rm-androidd --socket /run/remarkable-android-guest/control.sock --display-pid /run/remarkable-android/displayd.pid --display-mode-file /run/remarkable-android-guest/display-mode --display-tuning-file /run/remarkable-android/display-tuning --display-color-file /run/remarkable-android/display-color-adjustment --display-metrics-file /run/remarkable-android/display-metrics.json --settled-refresh-request /run/remarkable-android/settled-refresh-request --home-settled-file /run/remarkable-android/home-settled --sleep-control /run/remarkable-android-guest/sleep-control.sock --standby-image /home/root/.local/share/remarkable-android/standby.raw --legacy-standby-image /var/lib/remarkable-android/standby.raw --standby-upload /var/lib/remarkable-android/data/android-data/data/com.remarkable.eink.center/files/standby.raw --standby-preview-upload /var/lib/remarkable-android/data/android-data/data/com.remarkable.eink.center/files/standby-preview.raw --standby-freeze /run/remarkable-android/standby-base-frozen --allow-power
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/remarkable-android
+ReadWritePaths=/run/remarkable-android-guest
+# session.switchToStock hands the rebootless switch to the broker by writing
+# its request file; without this the write fails under ProtectSystem=strict
+# and the RPC reports the broker as unreachable.
+ReadWritePaths=/run/rm-session
+# Persistent standby-image and XOVI state. Everything else under
+# encrypted /home remains read-only to the host-control broker.
+ReadWritePaths=/home/root/.local/share/remarkable-android
+# Compatibility access for migrating and removing the old volatile standby
+# image, plus the fixed guest upload/thumbnail-return locations.
+ReadWritePaths=/var/lib/remarkable-android
+# Per-app firmware palm rejection. Optional (leading '-') because the attribute
+# only exists on kernels carrying the Elan KTF driver, and a missing path here
+# would otherwise refuse to start the daemon.
+ReadWritePaths=-/sys/devices/platform/soc@0/30800000.bus/30800000.spba-bus/30830000.spi/spi_master/spi1/spi1.1/elants_ktf/palm_reject
+ReadWritePaths=-/sys/devices/platform/soc@0/44000000.bus/44360000.spi/spi_master/spi0/spi0.0/elants_ktf/palm_reject
+# Short framework-requested boosts only raise scaling_min_freq and restore the
+# captured values; the controller never changes a governor or maximum.
+ReadWritePaths=-/sys/devices/system/cpu/cpufreq
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

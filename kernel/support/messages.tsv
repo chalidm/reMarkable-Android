@@ -1,0 +1,45 @@
+unknown_warning	kernel	unrecognized	Unrecognized warning; message content withheld for privacy.
+unknown_error	kernel	unrecognized	Unrecognized error; message content withheld for privacy.
+block_class_not_initialized	kernel	exact_template	class_find_device called for block class before it was initialized.
+squashfs_xattrs_unsupported	filesystem	exact_template	SquashFS: Xattrs in filesystem; these will be ignored.
+squashfs_xattr_index_unreadable	filesystem	exact_template	SquashFS: unable to read xattr id index table.
+gic_its_unavailable	kernel	exact_template	ITS: No ITS available; LPIs are not enabled.
+gpio_static_base_deprecated	device_tree	exact_template	Static allocation of GPIO base is deprecated; use dynamic allocation.
+usb_dummy_supply_exclusive	power	exact_template	Dummy supplies are not allowed for exclusive regulator requests.
+regulator_incomplete_constraints	power	exact_template	Incomplete regulator constraints; dummy supplies are not allowed.
+mfd_node_missing	device_tree	exact_template	MFD: Failed to locate device-tree node for a child device.
+spi_dma_pio_fallback	storage	exact_template	SPI DMA setup failed; using PIO instead.
+firmware_direct_load_failed	kernel	exact_template	Direct firmware load failed; firmware and device names withheld.
+ext4_journal_options_limited	filesystem	exact_template	EXT4: data=journal disables delayed allocation, dioread_nolock, O_DIRECT and fast_commit support.
+wifi_capability_notice	kernel	exact_template	Wi-Fi driver reported hardware and 2 GHz HE capability values at warning severity; values withheld.
+out_of_tree_module	kernel	exact_template	Loading an out-of-tree module taints the kernel; module name withheld.
+cgroup_soft_limit_deprecated	kernel	exact_template	Cgroup soft_limit_in_bytes is deprecated and will be removed.
+cgroup_mount_options_ignored	filesystem	exact_template	New mount options do not match the existing superblock and will be ignored.
+audit_callbacks_suppressed	kernel	exact_template	Audit printk callbacks were suppressed by rate limiting.
+printk_callbacks_suppressed	kernel	exact_template	Printk callbacks were suppressed by rate limiting; caller withheld.
+usb_ffs_version_compatibility	usb	exact_template	FunctionFS bcdVersion has incorrect byte order; accepted for compatibility, but userspace driver should be fixed.
+binder_invalid_weak_reference	binder	exact_template	Binder: invalid increment of a weak node reference; node identifier withheld.
+watchdog_not_stopped	kernel	exact_template	Watchdog did not stop when its device was closed; the driver sent another keepalive ping. This is not proof of a watchdog reset.
+binder_transaction_failed	binder	category_only	Binder reported a failed transaction; process and transaction details withheld.
+kernel_panic	kernel	category_only	Kernel panic; consult reason, public stack symbols and last durable milestones.
+kernel_oops	kernel	category_only	Kernel Oops or internal error; register values and task details withheld.
+null_pointer	kernel	category_only	Kernel NULL pointer dereference; address withheld.
+kernel_fault	kernel	category_only	Kernel fault or BUG; consult public stack symbols.
+kernel_warning	kernel	category_only	Kernel WARNING; consult public stack symbols.
+soft_lock_up	kernel	category_only	CPU soft lockup reported; task identity withheld.
+hard_lock_up	kernel	category_only	CPU hard lockup reported.
+task_hung	kernel	category_only	A task was blocked beyond the kernel timeout; task identity withheld.
+rcu_stall	kernel	category_only	RCU stall or starvation reported.
+out_of_memory	kernel	category_only	Kernel out-of-memory condition; affected process details withheld.
+emmc_timeout	storage	category_only	MMC controller or card operation timed out.
+block_io_error	storage	category_only	Block I/O or medium error; device and sector identifiers withheld.
+filesystem_error	filesystem	category_only	Filesystem or journal error; paths and inode identifiers withheld.
+read_only_filesystem	filesystem	category_only	Filesystem is being remounted read-only.
+root_mount_failed	filesystem	category_only	Kernel could not open or mount the root filesystem.
+init_exec_failed	kernel	category_only	Kernel could not execute the requested init process; path withheld.
+probe_deferred	device_tree	category_only	Driver probe remains deferred or timed out; device identity withheld.
+probe_failed	device_tree	category_only	Driver probe failed; device identity withheld.
+thermal_shutdown	power	category_only	Critical thermal condition reported.
+restart_requested	kernel	exact_template	Kernel restart requested.
+poweroff_requested	kernel	exact_template	Kernel power-off requested.
+service_failed	userspace	category_only	Systemd reported service or dependency failure; arbitrary unit names and paths withheld.

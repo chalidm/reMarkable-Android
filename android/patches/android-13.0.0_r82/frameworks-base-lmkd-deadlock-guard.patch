@@ -1,0 +1,785 @@
+diff --git a/services/core/java/com/android/server/am/LmkdConnection.java b/services/core/java/com/android/server/am/LmkdConnection.java
+index 598f086d..8d9c7c3e 100644
+--- a/services/core/java/com/android/server/am/LmkdConnection.java
++++ b/services/core/java/com/android/server/am/LmkdConnection.java
+@@ -45,6 +45,12 @@ import java.nio.ByteBuffer;
+ public class LmkdConnection {
+     private static final String TAG = TAG_WITH_CLASS_NAME ? "LmkdConnection" : TAG_AM;
+ 
++    // ActivityManager must never wait indefinitely for a daemon which has stopped draining its
++    // seqpacket socket. LocalSocket maps this to both SO_SNDTIMEO and SO_RCVTIMEO; reads only run
++    // after MessageQueue reports the fd readable, while writes get a kernel-enforced deadline.
++    private static final int LMKD_IO_TIMEOUT_MS = 250;
++    private static final int LMKD_REPLY_TIMEOUT_MS = 1000;
++
+     /**
+      * Max LMKD reply packet length in bytes
+      * Used to hold the data for the statsd atoms logging
+@@ -112,6 +118,9 @@ public class LmkdConnection {
+     @GuardedBy("mReplyBufLock")
+     private ByteBuffer mReplyBuf = null;
+ 
++    @GuardedBy("mReplyBufLock")
++    private boolean mReplyReceived = false;
++
+     ////////////////////  END FIELDS  ////////////////////
+ 
+     LmkdConnection(MessageQueue msgQueue, LmkdConnectionListener listener) {
+@@ -135,6 +144,7 @@ public class LmkdConnection {
+             final OutputStream ostream;
+             final InputStream istream;
+             try {
++                socket.setSoTimeout(LMKD_IO_TIMEOUT_MS);
+                 ostream = socket.getOutputStream();
+                 istream = socket.getInputStream();
+             } catch (IOException ex) {
+@@ -172,22 +182,7 @@ public class LmkdConnection {
+             processIncomingData();
+         }
+         if ((events & EVENT_ERROR) != 0) {
+-            synchronized (mLmkdSocketLock) {
+-                // stop listening on this socket
+-                mMsgQueue.removeOnFileDescriptorEventListener(
+-                        mLmkdSocket.getFileDescriptor());
+-                IoUtils.closeQuietly(mLmkdSocket);
+-                mLmkdSocket = null;
+-            }
+-            // wake up reply waiters if any
+-            synchronized (mReplyBufLock) {
+-                if (mReplyBuf != null) {
+-                    mReplyBuf = null;
+-                    mReplyBufLock.notifyAll();
+-                }
+-            }
+-            // notify listener
+-            mListener.onDisconnect();
++            disconnect();
+             return 0;
+         }
+         return (EVENT_INPUT | EVENT_ERROR);
+@@ -205,6 +200,7 @@ public class LmkdConnection {
+                             // copy into reply buffer
+                             mReplyBuf.put(mInputBuf.array(), 0, len);
+                             mReplyBuf.rewind();
++                            mReplyReceived = true;
+                             // wakeup the waiting thread
+                             mReplyBufLock.notifyAll();
+                         } else if (!mListener.handleUnsolicitedMessage(mInputData, len)) {
+@@ -262,14 +258,25 @@ public class LmkdConnection {
+     }
+ 
+     private boolean write(ByteBuffer buf) {
++        boolean failed = false;
+         synchronized (mLmkdSocketLock) {
++            if (mLmkdOutputStream == null) {
++                return false;
++            }
+             try {
+                 mLmkdOutputStream.write(buf.array(), 0, buf.position());
+             } catch (IOException ex) {
+-                return false;
++                Slog.w(TAG, "Timed out or failed writing to lmkd", ex);
++                failed = true;
+             }
+-            return true;
+         }
++        if (failed) {
++            // A timed-out seqpacket may be delivered late or leave the channel wedged. Closing it
++            // makes the failure explicit; ProcessList reconnects and republishes a full snapshot.
++            disconnect();
++            return false;
++        }
++        return true;
+     }
+ 
+     private int read(ByteBuffer buf) {
+@@ -294,23 +301,72 @@ public class LmkdConnection {
+         }
+ 
+         boolean result = false;
++        boolean timedOut = false;
+         // set reply buffer to user-defined one to fill it
+         synchronized (mReplyBufLock) {
+             mReplyBuf = repl;
++            mReplyReceived = false;
+ 
+             if (write(req)) {
+                 try {
+-                    // wait for the reply
+-                    mReplyBufLock.wait();
+-                    result = (mReplyBuf != null);
++                    final long deadline = android.os.SystemClock.uptimeMillis()
++                            + LMKD_REPLY_TIMEOUT_MS;
++                    long remaining = LMKD_REPLY_TIMEOUT_MS;
++                    while (mReplyBuf != null && !mReplyReceived && remaining > 0) {
++                        mReplyBufLock.wait(remaining);
++                        remaining = deadline - android.os.SystemClock.uptimeMillis();
++                    }
++                    result = mReplyBuf != null && mReplyReceived;
++                    timedOut = mReplyBuf != null && !mReplyReceived;
+                 } catch (InterruptedException ie) {
++                    Thread.currentThread().interrupt();
+                     result = false;
+                 }
+             }
+ 
+             // reset reply buffer
+             mReplyBuf = null;
++            mReplyReceived = false;
++        }
++        if (timedOut) {
++            Slog.w(TAG, "Timed out waiting for lmkd reply; reconnecting");
++            // A late reply would otherwise be mistaken for an unsolicited packet.
++            disconnect();
+         }
+         return result;
+     }
++
++    /**
++     * Close the current channel, wake reply waiters, and ask the listener to reconnect. Safe to
++     * call after a write timeout and from the MessageQueue fd callback.
++     */
++    public void disconnect() {
++        boolean disconnected = false;
++        synchronized (mLmkdSocketLock) {
++            if (mLmkdSocket != null) {
++                mMsgQueue.removeOnFileDescriptorEventListener(
++                        mLmkdSocket.getFileDescriptor());
++                try {
++                    mLmkdSocket.shutdownOutput();
++                } catch (IOException ignored) {
++                    // close below is the authoritative teardown
++                }
++                IoUtils.closeQuietly(mLmkdSocket);
++                mLmkdSocket = null;
++                mLmkdOutputStream = null;
++                mLmkdInputStream = null;
++                disconnected = true;
++            }
++        }
++        synchronized (mReplyBufLock) {
++            if (mReplyBuf != null) {
++                mReplyBuf = null;
++                mReplyReceived = false;
++                mReplyBufLock.notifyAll();
++            }
++        }
++        if (disconnected && mListener != null) {
++            mListener.onDisconnect();
++        }
++    }
+ }
+diff --git a/services/core/java/com/android/server/am/ProcessList.java b/services/core/java/com/android/server/am/ProcessList.java
+index 8c9373b9..cc649b1a 100644
+--- a/services/core/java/com/android/server/am/ProcessList.java
++++ b/services/core/java/com/android/server/am/ProcessList.java
+@@ -402,6 +402,12 @@ public final class ProcessList {
+ 
+     private static LmkdConnection sLmkdConnection = null;
+ 
++    // OomAdjuster invokes setOomAdj while holding ActivityManager/process locks. Never perform
++    // socket I/O from that path: coalesce the final state per pid and let the kill thread drain it.
++    private static final LmkdProcCommandQueue sLmkdProcCommandQueue =
++            new LmkdProcCommandQueue();
++    private static final int LMKD_DRAIN_BATCH_SIZE = 64;
++
+     private boolean mOomLevelsSet = false;
+ 
+     private boolean mAppDataIsolationEnabled = false;
+@@ -705,6 +711,8 @@ public final class ProcessList {
+     final class KillHandler extends Handler {
+         static final int KILL_PROCESS_GROUP_MSG = 4000;
+         static final int LMKD_RECONNECT_MSG = 4001;
++        static final int LMKD_DRAIN_PROC_COMMANDS_MSG = 4002;
++        static final int LMKD_ASYNC_WRITE_MSG = 4003;
+ 
+         public KillHandler(Looper looper) {
+             super(looper, null, true);
+@@ -722,9 +730,16 @@ public final class ProcessList {
+                     if (!sLmkdConnection.connect()) {
+                         Slog.i(TAG, "Failed to connect to lmkd, retry after " +
+                                 LMKD_RECONNECT_DELAY_MS + " ms");
+-                        // retry after LMKD_RECONNECT_DELAY_MS
+-                        sKillHandler.sendMessageDelayed(sKillHandler.obtainMessage(
+-                                KillHandler.LMKD_RECONNECT_MSG), LMKD_RECONNECT_DELAY_MS);
++                        scheduleLmkdReconnect(LMKD_RECONNECT_DELAY_MS);
++                    }
++                    break;
++                case LMKD_DRAIN_PROC_COMMANDS_MSG:
++                    drainLmkdProcCommands();
++                    break;
++                case LMKD_ASYNC_WRITE_MSG:
++                    if (!writeLmkdNow((ByteBuffer) msg.obj, null)) {
++                        requestLmkdResync(false);
++                        scheduleLmkdReconnect(LMKD_RECONNECT_DELAY_MS);
+                     }
+                     break;
+                 default:
+@@ -772,15 +787,21 @@ public final class ProcessList {
+                         @Override
+                         public boolean onConnect(OutputStream ostream) {
+                             Slog.i(TAG, "Connection with lmkd established");
+-                            return onLmkdConnect(ostream);
++                            final boolean initialized = onLmkdConnect(ostream);
++                            if (initialized) {
++                                // onLmkdConnect purges lmkd's table. Republish every live process,
++                                // including ones whose adjustment has not changed since reconnect.
++                                requestLmkdResync(false);
++                            }
++                            return initialized;
+                         }
+ 
+                         @Override
+                         public void onDisconnect() {
+                             Slog.w(TAG, "Lost connection to lmkd");
+-                            // start reconnection after delay to let lmkd restart
+-                            sKillHandler.sendMessageDelayed(sKillHandler.obtainMessage(
+-                                    KillHandler.LMKD_RECONNECT_MSG), LMKD_RECONNECT_DELAY_MS);
++                            sLmkdProcCommandQueue.requestResync(false);
++                            // Start reconnection after a delay to let lmkd restart.
++                            scheduleLmkdReconnect(LMKD_RECONNECT_DELAY_MS);
+                         }
+ 
+                         @Override
+@@ -982,7 +1003,7 @@ public final class ProcessList {
+                 buf.putInt(mOomAdj[i]);
+             }
+ 
+-            writeLmkd(buf, null);
++            writeLmkdAsync(buf);
+             SystemProperties.set("sys.sysctl.extra_free_kbytes", Integer.toString(reserve));
+             mOomLevelsSet = true;
+         }
+@@ -1402,18 +1423,11 @@ public final class ProcessList {
+         if (amt == UNKNOWN_ADJ)
+             return;
+ 
+-        long start = SystemClock.elapsedRealtime();
+-        ByteBuffer buf = ByteBuffer.allocate(4 * 4);
+-        buf.putInt(LMK_PROCPRIO);
+-        buf.putInt(pid);
+-        buf.putInt(uid);
+-        buf.putInt(amt);
+-        writeLmkd(buf, null);
+-        long now = SystemClock.elapsedRealtime();
+-        if ((now-start) > 250) {
+-            Slog.w("ActivityManager", "SLOW OOM ADJ: " + (now-start) + "ms for pid " + pid
+-                    + " = " + amt);
++        if (sLmkdProcCommandQueue.enqueue(
++                LmkdProcCommandQueue.ProcCommand.priority(pid, uid, amt))) {
++            Slog.w(TAG, "LMKD command queue overflowed; scheduling a full process resync");
+         }
++        scheduleLmkdDrain();
+     }
+ 
+     /*
+@@ -1424,10 +1438,10 @@ public final class ProcessList {
+         if (pid <= 0) {
+             return;
+         }
+-        ByteBuffer buf = ByteBuffer.allocate(4 * 2);
+-        buf.putInt(LMK_PROCREMOVE);
+-        buf.putInt(pid);
+-        writeLmkd(buf, null);
++        if (sLmkdProcCommandQueue.enqueue(LmkdProcCommandQueue.ProcCommand.remove(pid))) {
++            Slog.w(TAG, "LMKD command queue overflowed; scheduling a full process resync");
++        }
++        scheduleLmkdDrain();
+     }
+ 
+     /*
+@@ -1442,7 +1456,7 @@ public final class ProcessList {
+         // indicate what we are waiting for
+         repl.putInt(LMK_GETKILLCNT);
+         repl.rewind();
+-        if (writeLmkd(buf, repl) && repl.getInt() == LMK_GETKILLCNT) {
++        if (writeLmkdNow(buf, repl) && repl.getInt() == LMK_GETKILLCNT) {
+             return new Integer(repl.getInt());
+         }
+         return null;
+@@ -1481,19 +1495,132 @@ public final class ProcessList {
+         return true;
+     }
+ 
+-    private static boolean writeLmkd(ByteBuffer buf, ByteBuffer repl) {
+-        if (!sLmkdConnection.isConnected()) {
+-            // try to connect immediately and then keep retrying
+-            sKillHandler.sendMessage(
+-                    sKillHandler.obtainMessage(KillHandler.LMKD_RECONNECT_MSG));
++    /** Queue a non-reply command without making its caller wait on lmkd. */
++    private static void writeLmkdAsync(ByteBuffer buf) {
++        if (sKillHandler == null) {
++            return;
++        }
++        final ByteBuffer copy = ByteBuffer.allocate(buf.position());
++        copy.put(buf.array(), 0, buf.position());
++        // LMK_TARGET is the only caller. A newer target table supersedes an older queued table.
++        sKillHandler.removeMessages(KillHandler.LMKD_ASYNC_WRITE_MSG);
++        scheduleLmkdReconnect(0);
++        sKillHandler.sendMessage(
++                sKillHandler.obtainMessage(KillHandler.LMKD_ASYNC_WRITE_MSG, copy));
++    }
+ 
+-            // wait for connection retrying 3 times (up to 3 seconds)
+-            if (!sLmkdConnection.waitForConnection(3 * LMKD_RECONNECT_DELAY_MS)) {
+-                return false;
++    /** Bounded socket operation used only from the kill thread or a non-locking query path. */
++    private static boolean writeLmkdNow(ByteBuffer buf, ByteBuffer repl) {
++        if (sLmkdConnection == null || !sLmkdConnection.isConnected()) {
++            scheduleLmkdReconnect(0);
++            return false;
++        }
++        return sLmkdConnection.exchange(buf, repl);
++    }
++
++    private static void scheduleLmkdReconnect(long delayMs) {
++        if (sKillHandler == null
++                || sKillHandler.hasMessages(KillHandler.LMKD_RECONNECT_MSG)) {
++            return;
++        }
++        sKillHandler.sendMessageDelayed(
++                sKillHandler.obtainMessage(KillHandler.LMKD_RECONNECT_MSG), delayMs);
++    }
++
++    private static void scheduleLmkdDrain() {
++        if (sKillHandler == null
++                || sKillHandler.hasMessages(KillHandler.LMKD_DRAIN_PROC_COMMANDS_MSG)) {
++            return;
++        }
++        sKillHandler.sendEmptyMessage(KillHandler.LMKD_DRAIN_PROC_COMMANDS_MSG);
++    }
++
++    private void requestLmkdResync(boolean purgeFirst) {
++        sLmkdProcCommandQueue.requestResync(purgeFirst);
++        scheduleLmkdDrain();
++    }
++
++    /** Drain at most one small batch so fd events and process-group kills stay responsive. */
++    private void drainLmkdProcCommands() {
++        if (sLmkdConnection == null || !sLmkdConnection.isConnected()) {
++            scheduleLmkdReconnect(0);
++            return;
++        }
++
++        final LmkdProcCommandQueue.ResyncRequest resync =
++                sLmkdProcCommandQueue.beginResync();
++        if (resync != null) {
++            if (resync.purgeFirst && !sendLmkdPurge()) {
++                sLmkdProcCommandQueue.abortResync(resync.generation);
++                scheduleLmkdReconnect(LMKD_RECONNECT_DELAY_MS);
++                return;
+             }
++            postLmkdProcessSnapshot(resync.generation);
++            return;
+         }
+ 
+-        return sLmkdConnection.exchange(buf, repl);
++        for (int sent = 0; sent < LMKD_DRAIN_BATCH_SIZE; sent++) {
++            final LmkdProcCommandQueue.ProcCommand command =
++                    sLmkdProcCommandQueue.poll();
++            if (command == null) {
++                return;
++            }
++            if (!sendLmkdProcCommand(command)) {
++                // Reconnect always starts with LMK_PROCPURGE, then snapshots live state. This is
++                // safer than guessing whether a timed-out seqpacket reached the old daemon.
++                sLmkdProcCommandQueue.requestResync(false);
++                scheduleLmkdReconnect(LMKD_RECONNECT_DELAY_MS);
++                return;
++            }
++        }
++        scheduleLmkdDrain();
++    }
++
++    private boolean sendLmkdPurge() {
++        final ByteBuffer purge = ByteBuffer.allocate(4);
++        purge.putInt(LMK_PROCPURGE);
++        return writeLmkdNow(purge, null);
++    }
++
++    private boolean sendLmkdProcCommand(LmkdProcCommandQueue.ProcCommand command) {
++        final ByteBuffer buf;
++        if (command.type == LmkdProcCommandQueue.ProcCommand.TYPE_REMOVE) {
++            buf = ByteBuffer.allocate(4 * 2);
++            buf.putInt(LMK_PROCREMOVE);
++            buf.putInt(command.pid);
++        } else {
++            buf = ByteBuffer.allocate(4 * 4);
++            buf.putInt(LMK_PROCPRIO);
++            buf.putInt(command.pid);
++            buf.putInt(command.uid);
++            buf.putInt(command.adj);
++        }
++        return writeLmkdNow(buf, null);
++    }
++
++    /** Snapshot on ActivityManager's handler: it takes AMS locks briefly but performs no I/O. */
++    private void postLmkdProcessSnapshot(int generation) {
++        mService.mHandler.post(() -> {
++            final ArrayList<LmkdProcCommandQueue.ProcCommand> snapshot = new ArrayList<>();
++            synchronized (mService) {
++                synchronized (mProcLock) {
++                    for (int i = 0; i < mLruProcesses.size(); i++) {
++                        final ProcessRecord app = mLruProcesses.get(i);
++                        final int pid = app.getPid();
++                        final int adj = app.mState.getSetAdj();
++                        if (pid > 0 && adj != UNKNOWN_ADJ && adj != INVALID_ADJ) {
++                            snapshot.add(LmkdProcCommandQueue.ProcCommand.priority(
++                                    pid, app.uid, adj));
++                        }
++                    }
++                }
++            }
++            if (sLmkdProcCommandQueue.completeResync(generation, snapshot)) {
++                Slog.i(TAG, "Queued " + snapshot.size()
++                        + " live processes after lmkd reconnect");
++                scheduleLmkdDrain();
++            }
++        });
+     }
+ 
+     static void killProcessGroup(int uid, int pid) {
+diff --git a/services/core/java/com/android/server/am/LmkdProcCommandQueue.java b/services/core/java/com/android/server/am/LmkdProcCommandQueue.java
+new file mode 100644
+index 00000000..39edd8ef
+--- /dev/null
++++ b/services/core/java/com/android/server/am/LmkdProcCommandQueue.java
+@@ -0,0 +1,195 @@
++/*
++ * Copyright (C) 2026 Chalid Raqami
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.am;
++
++import com.android.internal.annotations.VisibleForTesting;
++
++import java.util.Iterator;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Bounded, latest-value queue for process-state updates sent to lmkd.
++ *
++ * <p>OomAdjuster can publish several values for one pid during a single adjustment pass. lmkd only
++ * needs the final state, so retaining intermediate packets adds socket pressure without adding
++ * information. A removal is represented in the same key space and therefore safely supersedes a
++ * priority update; a later priority update can in turn represent pid reuse.</p>
++ *
++ * <p>A reconnect or queue overflow starts a generation-tagged full resynchronization. Updates that
++ * arrive while ActivityManager snapshots its live processes remain in {@link #mPending}; merging
++ * the snapshot never overwrites those newer updates.</p>
++ */
++final class LmkdProcCommandQueue {
++    static final int DEFAULT_MAX_PENDING = 1024;
++
++    static final class ProcCommand {
++        static final int TYPE_PRIORITY = 1;
++        static final int TYPE_REMOVE = 2;
++
++        final int type;
++        final int pid;
++        final int uid;
++        final int adj;
++
++        private ProcCommand(int type, int pid, int uid, int adj) {
++            this.type = type;
++            this.pid = pid;
++            this.uid = uid;
++            this.adj = adj;
++        }
++
++        static ProcCommand priority(int pid, int uid, int adj) {
++            return new ProcCommand(TYPE_PRIORITY, pid, uid, adj);
++        }
++
++        static ProcCommand remove(int pid) {
++            return new ProcCommand(TYPE_REMOVE, pid, 0, 0);
++        }
++    }
++
++    static final class ResyncRequest {
++        final int generation;
++        final boolean purgeFirst;
++
++        ResyncRequest(int generation, boolean purgeFirst) {
++            this.generation = generation;
++            this.purgeFirst = purgeFirst;
++        }
++    }
++
++    private final int mMaxPending;
++    private final LinkedHashMap<Integer, ProcCommand> mPending = new LinkedHashMap<>();
++
++    private boolean mResyncRequested;
++    private boolean mPurgeBeforeResync;
++    private boolean mResyncInFlight;
++    private int mResyncGeneration;
++
++    LmkdProcCommandQueue() {
++        this(DEFAULT_MAX_PENDING);
++    }
++
++    @VisibleForTesting
++    LmkdProcCommandQueue(int maxPending) {
++        if (maxPending <= 0) {
++            throw new IllegalArgumentException("maxPending must be positive");
++        }
++        mMaxPending = maxPending;
++    }
++
++    /** Returns true when this enqueue overflowed the bounded queue and requested a resync. */
++    synchronized boolean enqueue(ProcCommand command) {
++        boolean overflowed = false;
++        if (!mPending.containsKey(command.pid) && mPending.size() >= mMaxPending) {
++            requestResyncLocked(true);
++            // The next live-process snapshot supersedes every command accumulated before this
++            // point. Retain only changes published after the overflow so the queue is genuinely
++            // bounded even if OomAdjuster keeps discovering new pids before the snapshot runs.
++            mPending.clear();
++            overflowed = true;
++        }
++        // Remove before put so the most recently changed pid is drained last among existing keys.
++        mPending.remove(command.pid);
++        mPending.put(command.pid, command);
++        return overflowed;
++    }
++
++    synchronized void requestResync(boolean purgeFirst) {
++        requestResyncLocked(purgeFirst);
++    }
++
++    private void requestResyncLocked(boolean purgeFirst) {
++        mResyncRequested = true;
++        mPurgeBeforeResync |= purgeFirst;
++        if (mResyncInFlight) {
++            // Invalidate a snapshot already posted to ActivityManager's handler. Its generation
++            // check will discard it, while updates arriving from now on remain queued.
++            mResyncInFlight = false;
++            mResyncGeneration++;
++        }
++    }
++
++    /**
++     * Begins one requested resync and discards pre-snapshot packets. The authoritative process
++     * snapshot contains their final values; packets published after this call remain queued.
++     */
++    synchronized ResyncRequest beginResync() {
++        if (!mResyncRequested || mResyncInFlight) {
++            return null;
++        }
++        mPending.clear();
++        mResyncRequested = false;
++        mResyncInFlight = true;
++        mResyncGeneration++;
++        final boolean purgeFirst = mPurgeBeforeResync;
++        mPurgeBeforeResync = false;
++        return new ResyncRequest(mResyncGeneration, purgeFirst);
++    }
++
++    /**
++     * Merges a live-process snapshot unless a newer resync invalidated it. A command produced
++     * during the snapshot always wins over the captured state for the same pid.
++     */
++    synchronized boolean completeResync(int generation, List<ProcCommand> snapshot) {
++        if (!mResyncInFlight || generation != mResyncGeneration) {
++            return false;
++        }
++        for (ProcCommand command : snapshot) {
++            if (!mPending.containsKey(command.pid)) {
++                mPending.put(command.pid, command);
++            }
++        }
++        mResyncInFlight = false;
++        return true;
++    }
++
++    synchronized void abortResync(int generation) {
++        if (mResyncInFlight && generation == mResyncGeneration) {
++            mResyncInFlight = false;
++            mResyncRequested = true;
++            // A partially emitted snapshot cannot be repaired incrementally.
++            mPurgeBeforeResync = true;
++        }
++    }
++
++    synchronized ProcCommand poll() {
++        if (mResyncRequested || mResyncInFlight || mPending.isEmpty()) {
++            return null;
++        }
++        final Iterator<Map.Entry<Integer, ProcCommand>> iterator =
++                mPending.entrySet().iterator();
++        final ProcCommand command = iterator.next().getValue();
++        iterator.remove();
++        return command;
++    }
++
++    synchronized boolean hasWork() {
++        return mResyncRequested || mResyncInFlight || !mPending.isEmpty();
++    }
++
++    @VisibleForTesting
++    synchronized int pendingSize() {
++        return mPending.size();
++    }
++
++    @VisibleForTesting
++    synchronized boolean isResyncRequested() {
++        return mResyncRequested;
++    }
++}
+diff --git a/services/tests/servicestests/src/com/android/server/am/LmkdProcCommandQueueTest.java b/services/tests/servicestests/src/com/android/server/am/LmkdProcCommandQueueTest.java
+new file mode 100644
+index 00000000..71864b94
+--- /dev/null
++++ b/services/tests/servicestests/src/com/android/server/am/LmkdProcCommandQueueTest.java
+@@ -0,0 +1,137 @@
++/*
++ * Copyright (C) 2026 Chalid Raqami
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.am;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.util.Arrays;
++import java.util.Collections;
++
++public class LmkdProcCommandQueueTest {
++    @Test
++    public void latestPriorityForPidWins() {
++        final LmkdProcCommandQueue queue = new LmkdProcCommandQueue(4);
++
++        assertFalse(queue.enqueue(priority(10, 10010, 900)));
++        assertFalse(queue.enqueue(priority(10, 10010, 0)));
++
++        assertEquals(1, queue.pendingSize());
++        final LmkdProcCommandQueue.ProcCommand command = queue.poll();
++        assertNotNull(command);
++        assertEquals(LmkdProcCommandQueue.ProcCommand.TYPE_PRIORITY, command.type);
++        assertEquals(0, command.adj);
++        assertNull(queue.poll());
++    }
++
++    @Test
++    public void removalAndPidReuseSupersedeInOrder() {
++        final LmkdProcCommandQueue queue = new LmkdProcCommandQueue(4);
++
++        queue.enqueue(priority(20, 10020, 900));
++        queue.enqueue(LmkdProcCommandQueue.ProcCommand.remove(20));
++        assertEquals(LmkdProcCommandQueue.ProcCommand.TYPE_REMOVE, queue.poll().type);
++
++        queue.enqueue(LmkdProcCommandQueue.ProcCommand.remove(20));
++        queue.enqueue(priority(20, 10021, 100));
++        final LmkdProcCommandQueue.ProcCommand reused = queue.poll();
++        assertEquals(LmkdProcCommandQueue.ProcCommand.TYPE_PRIORITY, reused.type);
++        assertEquals(10021, reused.uid);
++        assertEquals(100, reused.adj);
++    }
++
++    @Test
++    public void overflowRequiresPurgedFullResync() {
++        final LmkdProcCommandQueue queue = new LmkdProcCommandQueue(2);
++        queue.enqueue(priority(1, 10001, 900));
++        queue.enqueue(priority(2, 10002, 900));
++
++        assertTrue(queue.enqueue(priority(3, 10003, 900)));
++        assertTrue(queue.isResyncRequested());
++        assertEquals(1, queue.pendingSize());
++        assertNull(queue.poll());
++
++        final LmkdProcCommandQueue.ResyncRequest request = queue.beginResync();
++        assertNotNull(request);
++        assertTrue(request.purgeFirst);
++        assertTrue(queue.completeResync(request.generation,
++                Arrays.asList(priority(1, 10001, 100), priority(3, 10003, 200))));
++        assertEquals(2, queue.pendingSize());
++    }
++
++    @Test
++    public void repeatedOverflowNeverExceedsBound() {
++        final LmkdProcCommandQueue queue = new LmkdProcCommandQueue(2);
++
++        for (int pid = 1; pid <= 20; pid++) {
++            queue.enqueue(priority(pid, 10000 + pid, 900));
++            assertTrue(queue.pendingSize() <= 2);
++        }
++        assertTrue(queue.isResyncRequested());
++    }
++
++    @Test
++    public void updatesDuringSnapshotBeatCapturedState() {
++        final LmkdProcCommandQueue queue = new LmkdProcCommandQueue(8);
++        queue.requestResync(false);
++        final LmkdProcCommandQueue.ResyncRequest request = queue.beginResync();
++
++        queue.enqueue(priority(10, 10010, 0));
++        queue.enqueue(LmkdProcCommandQueue.ProcCommand.remove(20));
++        assertTrue(queue.completeResync(request.generation, Arrays.asList(
++                priority(10, 10010, 900),
++                priority(20, 10020, 900),
++                priority(30, 10030, 700))));
++
++        LmkdProcCommandQueue.ProcCommand command = queue.poll();
++        assertEquals(10, command.pid);
++        assertEquals(0, command.adj);
++        command = queue.poll();
++        assertEquals(20, command.pid);
++        assertEquals(LmkdProcCommandQueue.ProcCommand.TYPE_REMOVE, command.type);
++        command = queue.poll();
++        assertEquals(30, command.pid);
++        assertEquals(700, command.adj);
++    }
++
++    @Test
++    public void staleSnapshotCannotCompleteNewGeneration() {
++        final LmkdProcCommandQueue queue = new LmkdProcCommandQueue(4);
++        queue.requestResync(false);
++        final LmkdProcCommandQueue.ResyncRequest stale = queue.beginResync();
++
++        queue.requestResync(true);
++        assertFalse(queue.completeResync(stale.generation,
++                Collections.singletonList(priority(1, 10001, 900))));
++
++        final LmkdProcCommandQueue.ResyncRequest current = queue.beginResync();
++        assertNotNull(current);
++        assertTrue(current.purgeFirst);
++        assertTrue(queue.completeResync(current.generation,
++                Collections.singletonList(priority(2, 10002, 100))));
++        assertEquals(2, queue.poll().pid);
++    }
++
++    private static LmkdProcCommandQueue.ProcCommand priority(int pid, int uid, int adj) {
++        return LmkdProcCommandQueue.ProcCommand.priority(pid, uid, adj);
++    }
++}

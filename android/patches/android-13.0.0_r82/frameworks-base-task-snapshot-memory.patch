@@ -1,0 +1,115 @@
+diff --git a/services/core/java/com/android/server/wm/TaskSnapshotCache.java b/services/core/java/com/android/server/wm/TaskSnapshotCache.java
+index 3c437bab..bc758740 100644
+--- a/services/core/java/com/android/server/wm/TaskSnapshotCache.java
++++ b/services/core/java/com/android/server/wm/TaskSnapshotCache.java
+@@ -17,10 +17,12 @@
+ package com.android.server.wm;
+ 
+ import android.annotation.Nullable;
+-import android.window.TaskSnapshot;
++import android.os.SystemProperties;
+ import android.util.ArrayMap;
++import android.window.TaskSnapshot;
+ 
+ import java.io.PrintWriter;
++import java.util.ArrayDeque;
+ 
+ /**
+  * Caches snapshots. See {@link TaskSnapshotController}.
+@@ -29,28 +31,47 @@ import java.io.PrintWriter;
+  */
+ class TaskSnapshotCache {
+ 
++    private static final int DEFAULT_MAX_RUNNING_CACHE_ENTRIES = 3;
++    private static final int MAX_CONFIGURED_RUNNING_CACHE_ENTRIES = 16;
++
+     private final WindowManagerService mService;
+     private final TaskSnapshotLoader mLoader;
++    private final int mMaxRunningCacheEntries;
+     private final ArrayMap<ActivityRecord, Integer> mAppTaskMap = new ArrayMap<>();
+     private final ArrayMap<Integer, CacheEntry> mRunningCache = new ArrayMap<>();
++    private final ArrayDeque<Integer> mRunningCacheLru = new ArrayDeque<>();
+ 
+     TaskSnapshotCache(WindowManagerService service, TaskSnapshotLoader loader) {
++        this(service, loader, Math.max(0, Math.min(MAX_CONFIGURED_RUNNING_CACHE_ENTRIES,
++                SystemProperties.getInt("ro.remarkable.task_snapshot_cache_entries",
++                        DEFAULT_MAX_RUNNING_CACHE_ENTRIES))));
++    }
++
++    TaskSnapshotCache(WindowManagerService service, TaskSnapshotLoader loader,
++            int maxRunningCacheEntries) {
+         mService = service;
+         mLoader = loader;
++        mMaxRunningCacheEntries = Math.max(0, maxRunningCacheEntries);
+     }
+ 
+     void clearRunningCache() {
+         mRunningCache.clear();
++        mRunningCacheLru.clear();
++        mAppTaskMap.clear();
+     }
+ 
+     void putSnapshot(Task task, TaskSnapshot snapshot) {
+-        final CacheEntry entry = mRunningCache.get(task.mTaskId);
+-        if (entry != null) {
+-            mAppTaskMap.remove(entry.topApp);
++        removeRunningEntry(task.mTaskId);
++        if (mMaxRunningCacheEntries == 0) {
++            return;
+         }
+         final ActivityRecord top = task.getTopMostActivity();
+         mAppTaskMap.put(top, task.mTaskId);
+         mRunningCache.put(task.mTaskId, new CacheEntry(snapshot, top));
++        mRunningCacheLru.addLast(task.mTaskId);
++        while (mRunningCache.size() > mMaxRunningCacheEntries) {
++            removeRunningEntry(mRunningCacheLru.getFirst());
++        }
+     }
+ 
+     /**
+@@ -63,6 +84,8 @@ class TaskSnapshotCache {
+             // Try the running cache.
+             final CacheEntry entry = mRunningCache.get(taskId);
+             if (entry != null) {
++                mRunningCacheLru.remove(taskId);
++                mRunningCacheLru.addLast(taskId);
+                 return entry.snapshot;
+             }
+         }
+@@ -114,6 +137,7 @@ class TaskSnapshotCache {
+         if (entry != null) {
+             mAppTaskMap.remove(entry.topApp);
+             mRunningCache.remove(taskId);
++            mRunningCacheLru.remove(taskId);
+         }
+     }
+ 
+diff --git a/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotCacheTest.java b/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotCacheTest.java
+index 98dee38a..cd1ff5ad 100644
+--- a/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotCacheTest.java
++++ b/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotCacheTest.java
+@@ -132,4 +132,24 @@ public class TaskSnapshotCacheTest extends TaskSnapshotPersisterTestBase {
+         mCache.clearRunningCache();
+         assertNull(mCache.getSnapshot(window.getTask().mTaskId, 0, false, false));
+     }
++
++    @Test
++    public void testRunningCacheEvictsLeastRecentlyUsedEntry() {
++        mCache = new TaskSnapshotCache(mWm, mLoader, 3);
++        final WindowState first = createWindow(null, FIRST_APPLICATION_WINDOW, "first");
++        final WindowState second = createWindow(null, FIRST_APPLICATION_WINDOW, "second");
++        final WindowState third = createWindow(null, FIRST_APPLICATION_WINDOW, "third");
++        final WindowState fourth = createWindow(null, FIRST_APPLICATION_WINDOW, "fourth");
++
++        mCache.putSnapshot(first.getTask(), createSnapshot());
++        mCache.putSnapshot(second.getTask(), createSnapshot());
++        mCache.putSnapshot(third.getTask(), createSnapshot());
++        assertNotNull(mCache.getSnapshot(first.getTask().mTaskId, 0, false, false));
++        mCache.putSnapshot(fourth.getTask(), createSnapshot());
++
++        assertNotNull(mCache.getSnapshot(first.getTask().mTaskId, 0, false, false));
++        assertNull(mCache.getSnapshot(second.getTask().mTaskId, 0, false, false));
++        assertNotNull(mCache.getSnapshot(third.getTask().mTaskId, 0, false, false));
++        assertNotNull(mCache.getSnapshot(fourth.getTask().mTaskId, 0, false, false));
++    }
+ }

@@ -1,0 +1,27 @@
+[package]
+name = "rm-support-recorder-tools"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+regex = "=1.12.3"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+libc = "=0.2.189"
+
+[[bin]]
+name = "rm-support-kernel-report"
+path = "report.rs"
+
+[[bin]]
+name = "rm-support-startup-observer"
+path = "observer.rs"
+
+[[bin]]
+name = "rm-support-redaction-audit"
+path = "redaction_audit.rs"
+
+[profile.release]
+panic = "abort"
+strip = "symbols"

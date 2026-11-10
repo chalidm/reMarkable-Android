@@ -1,0 +1,19 @@
+diff --git a/drivers/input/touchscreen/elants_spi.c b/drivers/input/touchscreen/elants_spi.c
+--- a/drivers/input/touchscreen/elants_spi.c
++++ b/drivers/input/touchscreen/elants_spi.c
+@@ -1140,8 +1140,13 @@ static int elants_setup_touch_input_device(struct elants_data *ts)
+ 	input_set_abs_params(ts->input_touch, ABS_MT_POSITION_X, 0, x_max, 0, 0);
+ 	input_set_abs_params(ts->input_touch, ABS_MT_POSITION_Y, 0, y_max, 0, 0);
+ 	input_set_abs_params(ts->input_touch, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+-	input_set_abs_params(ts->input_touch, ABS_MT_PRESSURE, 0, 255, 0, 0);
+-	input_set_abs_params(ts->input_touch, ABS_MT_DISTANCE, 0, 255, 0, 0);
++	/*
++	 * Touch reports contain contact width but no pressure or distance
++	 * samples.  Do not advertise axes that remain permanently at zero:
++	 * Android's MultiTouchInputMapper treats a valid zero pressure axis as
++	 * an explicit hover indication and therefore suppresses finger DOWN
++	 * events even while BTN_TOUCH is asserted.
++	 */
+ 	input_mt_init_slots(ts->input_touch, FINGER_NUM, 0);
+ 	input_abs_set_res(ts->input_touch, ABS_MT_POSITION_X, x_max);
+ 	input_abs_set_res(ts->input_touch, ABS_MT_POSITION_Y, y_max);

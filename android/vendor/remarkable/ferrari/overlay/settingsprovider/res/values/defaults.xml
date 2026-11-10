@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- First-provisioning defaults, effective only when Android data is created
+     from scratch. The shipped SettingsProvider has no def_animator_duration_scale
+     resource, and an already-provisioned data image never rereads these, so
+     the companion app enforces all three animation scales at boot as well.
+
+     Zero animation scales also disable both overscroll effects: EdgeEffect
+     returns TYPE_NONE whenever ValueAnimator.areAnimatorsEnabled() is false.
+
+     The screen-off timeout is raised to ten minutes: a static e-ink image
+     costs nothing to hold, and a reading device should not blank mid-page. -->
+<resources>
+    <fraction name="def_window_animation_scale">0%</fraction>
+    <fraction name="def_window_transition_scale">0%</fraction>
+    <integer name="def_screen_off_timeout">600000</integer>
+</resources>

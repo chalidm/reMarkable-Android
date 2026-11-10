@@ -1,0 +1,6 @@
+# The host display daemon already paints and holds the Android-starting frame
+# until the verified Home composition is ready. Do not render an unseen second
+# copy in Android: on the Move that surface is CPU-composited throughout boot
+# and extends the very interval the host splash is meant to cover.
+on early-init
+    setprop debug.sf.nobootanimation 1

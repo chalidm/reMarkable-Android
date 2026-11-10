@@ -1,0 +1,22 @@
+OCI runtime: runc v1.4.2
+Project: https://github.com/opencontainers/runc
+License: Apache-2.0
+Target binary SHA-256: ea54032310588e115633aa2f4bba8bf9500257f657e1deca88df5778775138db
+
+The official release binary is statically linked with libseccomp 2.6.0
+(LGPL-2.1, https://github.com/seccomp/libseccomp). The unmodified upstream
+source of both, as published with the runc v1.4.2 release, is part of the
+corresponding-source archive that accompanies each release (source/host/runc).
+
+Broker-owned stock-menu runtime:
+XOVI v0.3.3 @ 0c8d5269b55c851901d4e4a754dc2d7deab40b17
+qt-resource-rebuilder @ 7874154dba6793cc68a15fae0fb9dd272c4ed20a
+QMLDiff @ 25681c3cc7addb93fdbb41ceac1f1bdce8b2625d
+Projects: https://github.com/asivery/xovi
+          https://github.com/asivery/rm-xovi-extensions
+          https://github.com/asivery/QMLDiff
+License: GPL version 3
+
+Full licence texts are installed under
+/usr/share/licenses/remarkable-android-stock-menu. Exact corresponding source,
+including QMLDiff's linked Rust dependency source, accompanies the release.

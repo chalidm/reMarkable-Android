@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SystemUI tints navigation-bar and status-bar icons on light backgrounds
+     with 60% black (#99000000), which dithers to grey on the bilevel panel.
+     Icon tones are collapsed to pure ink: full black on light bars, full
+     white on dark ones. -->
+<resources>
+    <color name="dark_mode_icon_color_single_tone">#ff000000</color>
+    <color name="light_mode_icon_color_single_tone">#ffffffff</color>
+    <color name="navigation_bar_icon_color">#ffffffff</color>
+
+    <!-- Quick-settings surfaces.
+
+         Theme.SystemUI.QuickSettings is built on the *dark* DeviceDefault
+         theme and takes its surfaces from the Material dynamic neutral ramp:
+         colorBackground = neutral10, underSurfaceColor = neutral0, and the
+         inactive tile / slider track = neutral20. Left alone those are near
+         black, which a screen capture confirmed: the expanded shade measured
+         84.6% #000000. Combined with the ink foregrounds the framework overlay
+         now applies, that produced black text on a black panel.
+
+         The ramp is therefore inverted to match the rest of this UI - paper
+         surfaces, ink content. neutral0/10 are the panel itself and become
+         white; neutral20 is the one structural tone and stays the palette's
+         container grey so an inactive tile and the unfilled part of the
+         brightness slider are still distinguishable from the panel. The 90/95
+         tones sit *on* those surfaces and so become ink. -->
+    <color name="material_dynamic_neutral0">#ffffff</color>
+    <color name="material_dynamic_neutral10">#ffffff</color>
+    <!-- Inactive tile fill and unfilled brightness track (offStateColor in
+         Theme.SystemUI.QuickSettings).  A muted grey rather than the palette's
+         container tone, for two reasons: a tile is frequently in the UNAVAILABLE
+         state, which draws this colour at 30% alpha - #e6e6e6 that way measured
+         #f5f5f5 on screen, indistinguishable from the white panel, which is what
+         made the controls look like blank buttons - and it has to stay clear of
+         the pure-yellow active fill once the host desaturates a monochrome
+         waveform, where hue is gone and only luminance separates them. -->
+    <color name="material_dynamic_neutral20">#b8b8b8</color>
+    <color name="material_dynamic_neutral90">#000000</color>
+    <color name="material_dynamic_neutral95">#000000</color>
+</resources>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Black on white, no animation, no elevation: the same restraint the
+         rest of this port's UI uses, for the same reason - every transition
+         costs a panel update. -->
+    <style name="Theme.InkPad" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:colorBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowSplashScreenBackground">@color/paper</item>
+    </style>
+
+    <style name="ToolButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">@dimen/tool_button_height</item>
+        <item name="android:minWidth">@dimen/tool_button_min_width</item>
+        <item name="android:layout_marginStart">@dimen/tool_button_margin</item>
+        <item name="android:layout_marginEnd">@dimen/tool_button_margin</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">@dimen/tool_button_padding</item>
+        <item name="android:paddingEnd">@dimen/tool_button_padding</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/tool_foreground</item>
+        <item name="android:background">@drawable/tool_button</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+</resources>

@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish Bluetooth HID devices into the Android container
+After=rm-android-container.service
+BindsTo=rm-android-container.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/remarkable-android/android-input-sync
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

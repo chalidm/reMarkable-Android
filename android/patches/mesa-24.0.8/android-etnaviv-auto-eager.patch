@@ -1,0 +1,683 @@
+--- a/src/etnaviv/drm/etnaviv_drmif.h
++++ b/src/etnaviv/drm/etnaviv_drmif.h
+@@ -149,6 +149,24 @@
+ 	uint32_t size;		/* in 32-bit words */
+ };
+ 
++/*
++ * reMarkable compatibility tracking for applications which consume a BO from
++ * one GL context while another context still owns unsubmitted writes.  The
++ * token is process-local metadata only; it never crosses a dma-buf boundary.
++ */
++enum etna_bo_pending_write_kind {
++	ETNA_BO_PENDING_WRITE_NONE = 0,
++	ETNA_BO_PENDING_WRITE_DIRECT = 1,
++	ETNA_BO_PENDING_WRITE_DEFERRED_RESOLVE = 2,
++};
++
++struct etna_bo_pending_write_info {
++	uint64_t token;
++	uint32_t owner_id;
++	uint32_t generation;
++	enum etna_bo_pending_write_kind kind;
++};
++
+ struct etna_cmd_stream *etna_cmd_stream_new(struct etna_pipe *pipe, uint32_t size,
+ 		void (*reset_notify)(struct etna_cmd_stream *stream, void *priv),
+ 		void *priv);
+@@ -157,6 +175,14 @@
+ void etna_cmd_stream_flush(struct etna_cmd_stream *stream, int in_fence_fd,
+ 			    int *out_fence_fd, bool is_noop);
+ void etna_cmd_stream_force_flush(struct etna_cmd_stream *stream);
++void etna_cmd_stream_set_owner(struct etna_cmd_stream *stream,
++		uint32_t owner_id);
++void etna_cmd_stream_mark_pending_write(struct etna_cmd_stream *stream,
++		struct etna_bo *bo, enum etna_bo_pending_write_kind kind);
++void etna_cmd_stream_clear_pending_write(struct etna_cmd_stream *stream,
++		struct etna_bo *bo, enum etna_bo_pending_write_kind kind);
++bool etna_bo_get_pending_write(struct etna_bo *bo, uint32_t consumer_owner_id,
++		struct etna_bo_pending_write_info *info);
+ 
+ static inline uint32_t etna_cmd_stream_avail(struct etna_cmd_stream *stream)
+ {
+--- a/src/etnaviv/drm/etnaviv_priv.h
++++ b/src/etnaviv/drm/etnaviv_priv.h
+@@ -114,6 +114,8 @@
+ 	int		refcnt;
+ 
+ 	int reuse;
++	/* owner/generation/kind, atomically published by command streams */
++	uint64_t pending_write_token;
+ 	struct list_head list;   /* bucket-list entry */
+ 	time_t free_time;        /* time when added to bucket-list */
+ };
+@@ -160,6 +162,10 @@
+ 	void (*force_flush)(struct etna_cmd_stream *stream, void *priv);
+ 	void *force_flush_priv;
+ 
++	/* Non-zero only for a Gallium context participating in auto-eager sync. */
++	uint32_t owner_id;
++	uint32_t pending_generation;
++
+ 	void *bo_table;
+ };
+ 
+--- a/src/etnaviv/drm/etnaviv_cmd_stream.c
++++ b/src/etnaviv/drm/etnaviv_cmd_stream.c
+@@ -51,6 +51,45 @@
+ 	(x)->nr_ ## name ++; \
+ })
+ 
++#define ETNA_PENDING_KIND_BITS 2
++#define ETNA_PENDING_GENERATION_BITS 30
++#define ETNA_PENDING_GENERATION_MASK ((1u << ETNA_PENDING_GENERATION_BITS) - 1)
++
++static uint64_t
++pending_write_token(uint32_t owner_id, uint32_t generation,
++		enum etna_bo_pending_write_kind kind)
++{
++	return ((uint64_t)owner_id << 32) |
++		((uint64_t)(generation & ETNA_PENDING_GENERATION_MASK) <<
++		 ETNA_PENDING_KIND_BITS) |
++		(uint64_t)kind;
++}
++
++static bool
++pending_write_matches_stream(struct etna_cmd_stream_priv *priv,
++		uint64_t token, enum etna_bo_pending_write_kind kind)
++{
++	uint32_t owner_id = token >> 32;
++	uint32_t generation =
++		(token >> ETNA_PENDING_KIND_BITS) & ETNA_PENDING_GENERATION_MASK;
++	enum etna_bo_pending_write_kind token_kind =
++		token & ((1u << ETNA_PENDING_KIND_BITS) - 1);
++
++	return owner_id == priv->owner_id &&
++		generation == priv->pending_generation &&
++		(kind == ETNA_BO_PENDING_WRITE_NONE || token_kind == kind);
++}
++
++static void
++clear_pending_write(struct etna_cmd_stream_priv *priv, struct etna_bo *bo,
++		enum etna_bo_pending_write_kind kind)
++{
++	uint64_t token = p_atomic_read(&bo->pending_write_token);
++
++	if (pending_write_matches_stream(priv, token, kind))
++		p_atomic_cmpxchg(&bo->pending_write_token, token, 0);
++}
++
+ void etna_cmd_stream_realloc(struct etna_cmd_stream *stream, size_t n)
+ {
+ 	size_t size;
+@@ -117,6 +156,7 @@
+ 	stream->pipe = pipe;
+ 	stream->force_flush = force_flush;
+ 	stream->force_flush_priv = priv;
++	stream->pending_generation = 1;
+ 
+ 	stream->bo_table = _mesa_pointer_hash_table_create(NULL);
+ 
+@@ -133,6 +173,13 @@
+ {
+ 	struct etna_cmd_stream_priv *priv = etna_cmd_stream_priv(stream);
+ 
++	for (uint32_t i = 0; i < priv->nr_bos; i++) {
++		if (priv->submit.bos[i].flags & ETNA_SUBMIT_BO_WRITE)
++			clear_pending_write(priv, priv->bos[i],
++				ETNA_BO_PENDING_WRITE_NONE);
++		etna_bo_del(priv->bos[i]);
++	}
++
+ 	_mesa_hash_table_destroy(priv->bo_table, NULL);
+ 
+ 	free(stream->buffer);
+@@ -151,6 +198,61 @@
+ 		priv->force_flush(stream, priv->force_flush_priv);
+ }
+ 
++void
++etna_cmd_stream_set_owner(struct etna_cmd_stream *stream, uint32_t owner_id)
++{
++	struct etna_cmd_stream_priv *priv = etna_cmd_stream_priv(stream);
++
++	priv->owner_id = owner_id;
++}
++
++void
++etna_cmd_stream_mark_pending_write(struct etna_cmd_stream *stream,
++		struct etna_bo *bo, enum etna_bo_pending_write_kind kind)
++{
++	struct etna_cmd_stream_priv *priv = etna_cmd_stream_priv(stream);
++
++	if (!bo || !priv->owner_id || kind == ETNA_BO_PENDING_WRITE_NONE)
++		return;
++
++	p_atomic_set(&bo->pending_write_token,
++		pending_write_token(priv->owner_id, priv->pending_generation, kind));
++}
++
++void
++etna_cmd_stream_clear_pending_write(struct etna_cmd_stream *stream,
++		struct etna_bo *bo, enum etna_bo_pending_write_kind kind)
++{
++	if (bo)
++		clear_pending_write(etna_cmd_stream_priv(stream), bo, kind);
++}
++
++bool
++etna_bo_get_pending_write(struct etna_bo *bo, uint32_t consumer_owner_id,
++		struct etna_bo_pending_write_info *info)
++{
++	uint64_t token;
++	uint32_t owner_id;
++
++	if (!bo)
++		return false;
++
++	token = p_atomic_read(&bo->pending_write_token);
++	owner_id = token >> 32;
++	if (!owner_id || owner_id == consumer_owner_id)
++		return false;
++
++	if (info) {
++		info->token = token;
++		info->owner_id = owner_id;
++		info->generation =
++			(token >> ETNA_PENDING_KIND_BITS) & ETNA_PENDING_GENERATION_MASK;
++		info->kind = token & ((1u << ETNA_PENDING_KIND_BITS) - 1);
++	}
++
++	return true;
++}
++
+ uint32_t etna_cmd_stream_timestamp(struct etna_cmd_stream *stream)
+ {
+ 	return etna_cmd_stream_priv(stream)->last_timestamp;
+@@ -196,6 +298,9 @@
+ 		priv->submit.bos[idx].flags |= ETNA_SUBMIT_BO_READ;
+ 	if (flags & ETNA_RELOC_WRITE)
+ 		priv->submit.bos[idx].flags |= ETNA_SUBMIT_BO_WRITE;
++	if (flags & ETNA_RELOC_WRITE)
++		etna_cmd_stream_mark_pending_write(stream, bo,
++			ETNA_BO_PENDING_WRITE_DIRECT);
+ 
+ 	return idx;
+ }
+@@ -245,8 +350,12 @@
+ 			priv->last_timestamp = req.fence;
+ 	}
+ 
+-	for (uint32_t i = 0; i < priv->nr_bos; i++)
++	for (uint32_t i = 0; i < priv->nr_bos; i++) {
++		if (priv->submit.bos[i].flags & ETNA_SUBMIT_BO_WRITE)
++			clear_pending_write(priv, priv->bos[i],
++				ETNA_BO_PENDING_WRITE_NONE);
+ 		etna_bo_del(priv->bos[i]);
++	}
+ 
+ 	_mesa_hash_table_clear(priv->bo_table, NULL);
+ 
+@@ -259,6 +368,10 @@
+ 	priv->submit.nr_pmrs = 0;
+ 	priv->nr_bos = 0;
+ 	priv->offset_end_of_context_init = 0;
++	priv->pending_generation =
++		(priv->pending_generation + 1) & ETNA_PENDING_GENERATION_MASK;
++	if (!priv->pending_generation)
++		priv->pending_generation = 1;
+ }
+ 
+ void etna_cmd_stream_reloc(struct etna_cmd_stream *stream,
+--- a/src/gallium/drivers/etnaviv/etnaviv_context.h
++++ b/src/gallium/drivers/etnaviv/etnaviv_context.h
+@@ -189,6 +189,10 @@
+       uint64_t prims_generated;
+       uint64_t draw_calls;
+       uint64_t rs_operations;
++      uint64_t auto_eager_hazards;
++      uint64_t auto_eager_flush_requests;
++      uint64_t auto_eager_flush_acks;
++      uint64_t auto_eager_wait_timeouts;
+    } stats;
+ 
+    int in_fence_fd;
+@@ -202,6 +206,15 @@
+    /* resources that must be flushed implicitly at the context flush time */
+    struct set *flush_resources;
+ 
++   /*
++    * Process-local compatibility ownership.  Registry operations are rare
++    * and locked; the request itself is atomic and honored only by this
++    * context's owning thread.
++    */
++   struct list_head auto_eager_owner_node;
++   uint32_t auto_eager_owner_id;
++   int auto_eager_flush_requested;
++
+    bool is_noop;
+ 
+    /* conditional rendering */
+@@ -230,6 +243,17 @@
+                                 struct pipe_resource *rsc);
+ 
+ void
++etna_auto_eager_producer_entry(struct etna_context *ctx);
++
++void
++etna_auto_eager_consume_resource(struct etna_context *ctx,
++                                 struct pipe_resource *prsc,
++                                 const char *consumer);
++
++bool
++etna_auto_eager_active(void);
++
++void
+ etna_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
+            enum pipe_flush_flags flags, bool internal);
+ 
+--- a/src/gallium/drivers/etnaviv/etnaviv_context.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_context.c
+@@ -27,6 +27,8 @@
+ 
+ #include "etnaviv_context.h"
+ 
++#include <inttypes.h>
++
+ #include "etnaviv_blend.h"
+ #include "etnaviv_clear_blit.h"
+ #include "etnaviv_compiler.h"
+@@ -49,11 +51,17 @@
+ #include "pipe/p_context.h"
+ #include "pipe/p_state.h"
+ #include "util/hash_table.h"
++#include "util/detect_os.h"
++#include "util/log.h"
++#include "util/os_time.h"
++#include "util/simple_mtx.h"
+ #include "util/u_blitter.h"
++#include "util/u_call_once.h"
+ #include "util/u_draw.h"
+ #include "util/u_helpers.h"
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
++#include "util/u_process.h"
+ #include "util/u_prim.h"
+ #include "util/u_upload_mgr.h"
+ #include "util/u_debug_cb.h"
+@@ -62,6 +70,186 @@
+ 
+ #include "hw/common.xml.h"
+ 
++#if DETECT_OS_ANDROID
++#include <cutils/properties.h>
++#endif
++
++#define ETNA_AUTO_EAGER_WAIT_US 20000
++
++static simple_mtx_t auto_eager_owner_lock = SIMPLE_MTX_INITIALIZER;
++static struct list_head auto_eager_owners = {
++   &auto_eager_owners, &auto_eager_owners
++};
++static uint32_t auto_eager_next_owner_id = 1;
++static int auto_eager_process_active;
++static bool auto_eager_process_enabled;
++static util_once_flag auto_eager_config_once = UTIL_ONCE_FLAG_INIT;
++
++static void
++etna_auto_eager_init_config(void)
++{
++   auto_eager_process_enabled =
++      debug_get_bool_option("RM_ETNA_AUTO_EAGER", true);
++
++#if DETECT_OS_ANDROID
++   char value[PROPERTY_VALUE_MAX];
++
++   if (property_get("debug.rm.etna.auto_eager", value, NULL) > 0)
++      auto_eager_process_enabled = debug_parse_bool_option(value, true);
++#endif
++}
++
++static bool
++etna_auto_eager_enabled(void)
++{
++   util_call_once(&auto_eager_config_once, etna_auto_eager_init_config);
++   return auto_eager_process_enabled;
++}
++
++bool
++etna_auto_eager_active(void)
++{
++   return p_atomic_read(&auto_eager_process_active) != 0;
++}
++
++static void
++etna_auto_eager_register_owner(struct etna_context *ctx)
++{
++   list_inithead(&ctx->auto_eager_owner_node);
++   if (!etna_auto_eager_enabled())
++      return;
++
++   simple_mtx_lock(&auto_eager_owner_lock);
++   ctx->auto_eager_owner_id = auto_eager_next_owner_id++;
++   if (!ctx->auto_eager_owner_id)
++      ctx->auto_eager_owner_id = auto_eager_next_owner_id++;
++   list_addtail(&ctx->auto_eager_owner_node, &auto_eager_owners);
++   simple_mtx_unlock(&auto_eager_owner_lock);
++
++   etna_cmd_stream_set_owner(ctx->stream, ctx->auto_eager_owner_id);
++}
++
++static void
++etna_auto_eager_unregister_owner(struct etna_context *ctx)
++{
++   if (!ctx->auto_eager_owner_id)
++      return;
++
++   simple_mtx_lock(&auto_eager_owner_lock);
++   list_delinit(&ctx->auto_eager_owner_node);
++   ctx->auto_eager_owner_id = 0;
++   p_atomic_set(&ctx->auto_eager_flush_requested, 0);
++   simple_mtx_unlock(&auto_eager_owner_lock);
++}
++
++static bool
++etna_auto_eager_request_flush(uint32_t owner_id, bool *new_request)
++{
++   bool found = false;
++
++   *new_request = false;
++   simple_mtx_lock(&auto_eager_owner_lock);
++   list_for_each_entry(struct etna_context, producer, &auto_eager_owners,
++                       auto_eager_owner_node) {
++      if (producer->auto_eager_owner_id != owner_id)
++         continue;
++
++      *new_request = p_atomic_cmpxchg(&producer->auto_eager_flush_requested,
++                                      0, 1) == 0;
++      p_atomic_inc(&producer->stats.auto_eager_flush_requests);
++      found = true;
++      break;
++   }
++   simple_mtx_unlock(&auto_eager_owner_lock);
++
++   return found;
++}
++
++static const char *
++etna_auto_eager_kind_name(enum etna_bo_pending_write_kind kind)
++{
++   switch (kind) {
++   case ETNA_BO_PENDING_WRITE_DIRECT:
++      return "queued-write";
++   case ETNA_BO_PENDING_WRITE_DEFERRED_RESOLVE:
++      return "deferred-publication";
++   default:
++      return "unknown";
++   }
++}
++
++static void
++etna_auto_eager_consume_bo(struct etna_context *ctx, struct etna_bo *bo,
++                           struct pipe_resource *prsc, const char *consumer)
++{
++   struct etna_bo_pending_write_info pending;
++   bool new_request;
++
++   if (!ctx->auto_eager_owner_id ||
++       !etna_bo_get_pending_write(bo, ctx->auto_eager_owner_id, &pending) ||
++       !etna_auto_eager_request_flush(pending.owner_id, &new_request))
++      return;
++
++   p_atomic_inc(&ctx->stats.auto_eager_hazards);
++   if (p_atomic_cmpxchg(&auto_eager_process_active, 0, 1) == 0) {
++      mesa_logi("rm-etna: eager submission auto-enabled (%s, %ux%u, %s/%s, producer=%u consumer=%u)",
++                util_get_process_name(), prsc->width0, prsc->height0,
++                etna_auto_eager_kind_name(pending.kind), consumer,
++                pending.owner_id, ctx->auto_eager_owner_id);
++   }
++
++   /*
++    * Give an independently running producer a short chance to honor the
++    * request before this first consumer operation is emitted.  Never wait on
++    * an already outstanding request: contexts may legally alternate on one
++    * thread, in which case progress is possible only after we return.
++    */
++   if (new_request) {
++      int64_t deadline = os_time_get() + ETNA_AUTO_EAGER_WAIT_US;
++      struct etna_bo_pending_write_info current;
++
++      while (os_time_get() < deadline) {
++         if (!etna_bo_get_pending_write(bo, ctx->auto_eager_owner_id,
++                                        &current) ||
++             current.token != pending.token)
++            return;
++         os_time_sleep(500);
++      }
++      p_atomic_inc(&ctx->stats.auto_eager_wait_timeouts);
++   }
++}
++
++void
++etna_auto_eager_consume_resource(struct etna_context *ctx,
++                                 struct pipe_resource *prsc,
++                                 const char *consumer)
++{
++   struct etna_resource *rsc;
++
++   if (!prsc || !ctx->auto_eager_owner_id)
++      return;
++
++   rsc = etna_resource(prsc);
++   etna_auto_eager_consume_bo(ctx, rsc->bo, prsc, consumer);
++   if (rsc->render)
++      etna_auto_eager_consume_bo(ctx, etna_resource(rsc->render)->bo,
++                                 prsc, consumer);
++   if (rsc->texture && rsc->texture != rsc->render)
++      etna_auto_eager_consume_bo(ctx, etna_resource(rsc->texture)->bo,
++                                 prsc, consumer);
++}
++
++void
++etna_auto_eager_producer_entry(struct etna_context *ctx)
++{
++   if (!ctx->auto_eager_owner_id ||
++       p_atomic_cmpxchg(&ctx->auto_eager_flush_requested, 1, 0) != 1)
++      return;
++
++   p_atomic_inc(&ctx->stats.auto_eager_flush_acks);
++   etna_flush(&ctx->base, NULL, 0, false);
++}
++
+ static inline void
+ etna_emit_nop_with_data(struct etna_cmd_stream *stream, uint32_t value)
+ {
+@@ -106,6 +294,29 @@
+ {
+    struct etna_context *ctx = etna_context(pctx);
+ 
++   if (ctx->stream && ctx->flush_resources) {
++      set_foreach(ctx->flush_resources, entry) {
++         struct pipe_resource *prsc = (struct pipe_resource *)entry->key;
++
++         etna_cmd_stream_clear_pending_write(
++            ctx->stream, etna_resource(prsc)->bo,
++            ETNA_BO_PENDING_WRITE_DEFERRED_RESOLVE);
++      }
++   }
++
++   if (ctx->stats.auto_eager_hazards ||
++       ctx->stats.auto_eager_flush_requests ||
++       ctx->stats.auto_eager_flush_acks) {
++      mesa_logi("rm-etna: auto-eager context summary owner=%u hazards=%" PRIu64
++                " requests=%" PRIu64 " acks=%" PRIu64 " timeouts=%" PRIu64,
++                ctx->auto_eager_owner_id,
++                ctx->stats.auto_eager_hazards,
++                ctx->stats.auto_eager_flush_requests,
++                ctx->stats.auto_eager_flush_acks,
++                ctx->stats.auto_eager_wait_timeouts);
++   }
++   etna_auto_eager_unregister_owner(ctx);
++
+    if (ctx->pending_resources)
+       _mesa_hash_table_destroy(ctx->pending_resources, NULL);
+ 
+@@ -222,6 +433,10 @@
+               const struct pipe_draw_start_count_bias *draws,
+               unsigned num_draws)
+ {
++   struct etna_context *ctx = etna_context(pctx);
++
++   etna_auto_eager_producer_entry(ctx);
++
+    if (num_draws > 1) {
+       util_draw_multi(pctx, info, drawid_offset, indirect, draws, num_draws);
+       return;
+@@ -230,7 +445,6 @@
+    if (!indirect && (!draws[0].count || !info->instance_count))
+       return;
+ 
+-   struct etna_context *ctx = etna_context(pctx);
+    struct etna_screen *screen = ctx->screen;
+    struct pipe_framebuffer_state *pfb = &ctx->framebuffer_s;
+    uint32_t draw_mode;
+@@ -344,6 +558,16 @@
+          resource_read(ctx, ctx->constant_buffer[PIPE_SHADER_FRAGMENT].cb[i].buffer);
+    }
+ 
++   /* Detect foreign queued writes at actual consumption, not only at bind. */
++   u_foreach_bit(i, ctx->constant_buffer[PIPE_SHADER_VERTEX].enabled_mask)
++      etna_auto_eager_consume_resource(
++         ctx, ctx->constant_buffer[PIPE_SHADER_VERTEX].cb[i].buffer,
++         "constant-buffer");
++   u_foreach_bit(i, ctx->constant_buffer[PIPE_SHADER_FRAGMENT].enabled_mask)
++      etna_auto_eager_consume_resource(
++         ctx, ctx->constant_buffer[PIPE_SHADER_FRAGMENT].cb[i].buffer,
++         "constant-buffer");
++
+    if (ctx->dirty & ETNA_DIRTY_VERTEX_BUFFERS) {
+       /* Mark VBOs as being read */
+       u_foreach_bit(i, ctx->vertex_buffer.enabled_mask) {
+@@ -351,15 +575,22 @@
+          resource_read(ctx, ctx->vertex_buffer.vb[i].buffer.resource);
+       }
+    }
++   u_foreach_bit(i, ctx->vertex_buffer.enabled_mask)
++      etna_auto_eager_consume_resource(
++         ctx, ctx->vertex_buffer.vb[i].buffer.resource, "vertex-buffer");
+ 
+    if (ctx->dirty & ETNA_DIRTY_INDEX_BUFFER) {
+       /* Mark index buffer as being read */
+       resource_read(ctx, indexbuf);
+    }
++   if (info->index_size)
++      etna_auto_eager_consume_resource(ctx, indexbuf, "index-buffer");
+ 
+    /* Mark textures as being read */
+    for (i = 0; i < PIPE_MAX_SAMPLERS; i++) {
+       if (ctx->sampler_view[i]) {
++         etna_auto_eager_consume_resource(
++            ctx, ctx->sampler_view[i]->texture, "sampler");
+          if (ctx->dirty & ETNA_DIRTY_SAMPLER_VIEWS)
+              resource_read(ctx, ctx->sampler_view[i]->texture);
+ 
+@@ -415,13 +646,15 @@
+       etna_stall(ctx->stream, SYNC_RECIPIENT_FE, SYNC_RECIPIENT_PE);
+    }
+ 
+-   if (DBG_ENABLED(ETNA_DBG_FLUSH_ALL))
+-      pctx->flush(pctx, NULL, 0);
+-
+    if (ctx->framebuffer_s.cbufs[0])
+       etna_resource_level_mark_changed(etna_surface(ctx->framebuffer_s.cbufs[0])->level);
+    if (ctx->framebuffer_s.zsbuf)
+       etna_resource_level_mark_changed(etna_surface(ctx->framebuffer_s.zsbuf)->level);
++
++   /* Mark the render resource newer before resolving it in the eager flush. */
++   if (DBG_ENABLED(ETNA_DBG_FLUSH_ALL) || etna_auto_eager_active())
++      pctx->flush(pctx, NULL, 0);
++
+    if (info->index_size && indexbuf != info->index.resource)
+       pipe_resource_reference(&indexbuf, NULL);
+ }
+@@ -531,6 +764,11 @@
+          struct pipe_resource *prsc = (struct pipe_resource *)entry->key;
+ 
+          pctx->flush_resource(pctx, prsc);
++         /* A real resolve changes this token to DIRECT; clear only no-op
++          * deferred-publication marks before dropping the resource reference. */
++         etna_cmd_stream_clear_pending_write(
++            ctx->stream, etna_resource(prsc)->bo,
++            ETNA_BO_PENDING_WRITE_DEFERRED_RESOLVE);
+          pipe_resource_reference(&prsc, NULL);
+       }
+       _mesa_set_clear(ctx->flush_resources, NULL);
+@@ -579,6 +817,12 @@
+ 
+    if (!found)
+       pipe_reference(NULL, &rsc->reference);
++
++   if (etna_resource(rsc)->render) {
++      etna_cmd_stream_mark_pending_write(
++         ctx->stream, etna_resource(rsc)->bo,
++         ETNA_BO_PENDING_WRITE_DEFERRED_RESOLVE);
++   }
+ }
+ 
+ static void
+@@ -625,6 +869,8 @@
+    if (!ctx->flush_resources)
+       goto fail;
+ 
++   etna_auto_eager_register_owner(ctx);
++
+    /* context ctxate setup */
+    ctx->screen = screen;
+    /* need some sane default in case gallium frontends don't set some state: */
+--- a/src/gallium/drivers/etnaviv/etnaviv_state.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_state.c
+@@ -136,6 +136,8 @@
+    struct etna_context *ctx = etna_context(pctx);
+    struct etna_screen *screen = ctx->screen;
+ 
++   etna_auto_eager_producer_entry(ctx);
++
+    /*
+     * reMarkable: resolve an imported render target as soon as rendering to it
+     * ends.
+--- a/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
+@@ -104,6 +104,9 @@
+    struct etna_context *ctx = etna_context(pctx);
+    struct pipe_blit_info info = *blit_info;
+ 
++   etna_auto_eager_producer_entry(ctx);
++   etna_auto_eager_consume_resource(ctx, info.src.resource, "blit");
++
+    if (info.render_condition_enable && !etna_render_condition_check(pctx))
+       return;
+ 
+--- a/src/gallium/drivers/etnaviv/etnaviv_transfer.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
+@@ -198,6 +198,10 @@
+    struct pipe_transfer *ptrans;
+    enum pipe_format format = prsc->format;
+ 
++   etna_auto_eager_producer_entry(ctx);
++   if (usage & PIPE_MAP_READ)
++      etna_auto_eager_consume_resource(ctx, prsc, "transfer");
++
+    trans = slab_zalloc(&ctx->transfer_pool);
+    if (!trans)
+       return NULL;
+@@ -321,6 +325,9 @@
+       res_level = &rsc->levels[0];
+    }
+ 
++   if ((usage & PIPE_MAP_READ) && &rsc->base != prsc)
++      etna_auto_eager_consume_resource(ctx, &rsc->base, "transfer");
++
+    /* XXX we don't handle PIPE_MAP_FLUSH_EXPLICIT; this flag can be ignored
+     * when mapping in-place,
+     * but when not in place we need to fire off the copy operation in
+

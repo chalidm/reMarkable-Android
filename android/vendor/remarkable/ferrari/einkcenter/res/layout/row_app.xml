@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One index row: icon, name, and a square of ink when the app has its own
+     settings. The selected row is boxed and carries a leading bar. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/row_root"
+    android:layout_width="match_parent"
+    android:layout_height="76dp"
+    android:orientation="horizontal"
+    android:background="@drawable/index_row">
+
+    <View
+        android:id="@+id/row_bar"
+        android:layout_width="8dp"
+        android:layout_height="match_parent"
+        android:duplicateParentState="true"
+        android:background="@drawable/index_selected_bar" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="6dp"
+        android:paddingEnd="14dp">
+
+        <ImageView
+            android:id="@+id/app_icon"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="2dp"
+            android:background="@drawable/icon_frame"
+            android:scaleType="fitCenter"
+            android:importantForAccessibility="no" />
+
+        <TextView
+            android:id="@+id/app_name"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="16dp"
+            android:textColor="@android:color/black"
+            android:textSize="19sp"
+            android:singleLine="true"
+            android:ellipsize="end" />
+
+        <View
+            android:id="@+id/app_override"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:layout_marginStart="16dp"
+            android:background="@drawable/override_dot"
+            android:visibility="invisible" />
+    </LinearLayout>
+</LinearLayout>

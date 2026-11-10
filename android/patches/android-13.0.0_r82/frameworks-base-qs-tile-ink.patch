@@ -1,0 +1,112 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java
+index cd69f4ed..cf029bdd 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java
+@@ -242,14 +242,14 @@ public class QSIconViewImpl extends QSIconView {
+      * Color to tint the tile icon based on state
+      */
+     private static int getIconColorForState(Context context, QSTile.State state) {
+-        if (state.disabledByPolicy || state.state == Tile.STATE_UNAVAILABLE) {
+-            return Utils.getColorAttrDefaultColor(
+-                    context, com.android.internal.R.attr.textColorTertiary);
+-        } else if (state.state == Tile.STATE_INACTIVE) {
+-            return Utils.getColorAttrDefaultColor(context, android.R.attr.textColorPrimary);
+-        } else if (state.state == Tile.STATE_ACTIVE) {
+-            return Utils.getColorAttrDefaultColor(context,
+-                    com.android.internal.R.attr.textColorOnAccent);
++        // Paper Pro: the icon is ink in every state, for the same reason the
++        // label is (see QSTileViewImpl). A white icon on an accent fill that
++        // has desaturated to light grey is invisible on this panel.
++        if (state.disabledByPolicy
++                || state.state == Tile.STATE_UNAVAILABLE
++                || state.state == Tile.STATE_INACTIVE
++                || state.state == Tile.STATE_ACTIVE) {
++            return 0xff000000;
+         } else {
+             Log.e("QSIconView", "Invalid state " + state);
+             return 0;
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileViewImpl.kt b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileViewImpl.kt
+index de1137e4..f737a0af 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileViewImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileViewImpl.kt
+@@ -24,6 +24,7 @@ import android.content.res.ColorStateList
+ import android.content.res.Configuration
+ import android.content.res.Resources.ID_NULL
+ import android.graphics.drawable.Drawable
++import android.graphics.drawable.GradientDrawable
+ import android.graphics.drawable.RippleDrawable
+ import android.os.Trace
+ import android.service.quicksettings.Tile
+@@ -68,6 +69,15 @@ open class QSTileViewImpl @JvmOverloads constructor(
+         private const val SECONDARY_LABEL_NAME = "secondaryLabel"
+         private const val CHEVRON_NAME = "chevron"
+         const val UNAVAILABLE_ALPHA = 0.3f
++        // This is intentionally pixels, not dp: the rule is a crisp two
++        // physical panel pixels, and density scaling would turn it into 3 px at
++        // the Paper Pro's 228 dpi logical density.
++        @VisibleForTesting
++        internal const val PAPER_BORDER_WIDTH_PX = 2
++        // Pure black. Every quick-settings label on this port is ink on
++        // paper; see the colorLabel* declarations below.
++        @VisibleForTesting
++        internal const val INK = 0xff000000.toInt()
+         @VisibleForTesting
+         internal const val TILE_STATE_RES_PREFIX = "tile_states_"
+     }
+@@ -97,19 +107,24 @@ open class QSTileViewImpl @JvmOverloads constructor(
+     private val colorInactive = Utils.getColorAttrDefaultColor(context, R.attr.offStateColor)
+     private val colorUnavailable = Utils.applyAlpha(UNAVAILABLE_ALPHA, colorInactive)
+ 
+-    private val colorLabelActive =
+-            Utils.getColorAttrDefaultColor(context, com.android.internal.R.attr.textColorOnAccent)
+-    private val colorLabelInactive =
+-            Utils.getColorAttrDefaultColor(context, android.R.attr.textColorPrimary)
+-    private val colorLabelUnavailable =
+-        Utils.getColorAttrDefaultColor(context, com.android.internal.R.attr.textColorTertiary)
+-
+-    private val colorSecondaryLabelActive =
+-            Utils.getColorAttrDefaultColor(context, android.R.attr.textColorSecondaryInverse)
+-    private val colorSecondaryLabelInactive =
+-            Utils.getColorAttrDefaultColor(context, android.R.attr.textColorSecondary)
+-    private val colorSecondaryLabelUnavailable =
+-        Utils.getColorAttrDefaultColor(context, com.android.internal.R.attr.textColorTertiary)
++    // Paper Pro: tile text is ink in every state.
++    //
++    // These roles resolve through theme attributes that land on three
++    // different palette tones depending on state - textColorOnAccent when
++    // active, textColorPrimary when inactive, textColorTertiary when
++    // unavailable. The static framework overlay collapses all three to black,
++    // but SystemUI republishes the system_neutral* ramp as a fabricated
++    // dynamic-colour overlay at runtime, which puts the stock tones back and
++    // leaves a label the same shade as the tile under it. A bilevel e-ink
++    // panel has no contrast left to rescue that, so the label is not a palette
++    // question here: it is always ink, and the tile fill carries the state.
++    private val colorLabelActive = INK
++    private val colorLabelInactive = INK
++    private val colorLabelUnavailable = INK
++
++    private val colorSecondaryLabelActive = INK
++    private val colorSecondaryLabelInactive = INK
++    private val colorSecondaryLabelUnavailable = INK
+ 
+     private lateinit var label: TextView
+     protected lateinit var secondaryLabel: TextView
+@@ -553,7 +568,17 @@ open class QSTileViewImpl @JvmOverloads constructor(
+     }
+ 
+     private fun setColor(color: Int) {
+-        colorBackgroundDrawable.mutate().setTint(color)
++        val background = colorBackgroundDrawable.mutate()
++        if (background is GradientDrawable) {
++            // Tinting a GradientDrawable also tints its stroke. Set the fill
++            // and stroke independently so every tile retains a pure-black
++            // inner rule in active, inactive and unavailable states.
++            background.setColor(color)
++            background.setStroke(PAPER_BORDER_WIDTH_PX, INK)
++        } else {
++            // Keep a conservative fallback if AOSP changes the ripple child.
++            background.setTint(color)
++        }
+         paintColor = color
+     }
+ 

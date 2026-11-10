@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.appstarter" android:versionCode="3" android:versionName="3">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <queries>
+        <package android:name="org.fdroid.fdroid" />
+        <package android:name="info.plateaukao.einkbro" />
+        <package android:name="com.android.packageinstaller" />
+    </queries>
+    <application android:label="@string/app_name" android:allowBackup="false"
+        android:supportsRtl="true" android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.AppStarters" android:enableOnBackInvokedCallback="true">
+        <activity android:name=".InstallActivity" android:exported="false"
+            android:excludeFromRecents="true" android:launchMode="singleTop" />
+        <activity-alias android:name=".InstallFdroid" android:exported="true"
+            android:targetActivity=".InstallActivity" android:label="@string/install_fdroid"
+            android:icon="@drawable/ic_install_store">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".InstallEinkBro" android:exported="true"
+            android:targetActivity=".InstallActivity" android:label="@string/install_einkbro"
+            android:icon="@drawable/ic_install_browser">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <provider android:name=".ApkProvider" android:authorities="com.remarkable.appstarter.apk"
+            android:exported="false" android:grantUriPermissions="true" />
+    </application>
+</manifest>

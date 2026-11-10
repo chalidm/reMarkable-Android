@@ -1,0 +1,26 @@
+diff --git a/core/Makefile b/core/Makefile
+index 72aa890..f00b2a7 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -5475,7 +5475,7 @@ endif
+ # $1: root directory
+ # $2: add prefix
+ define fs_config
+-(cd $(1); find . -type d | sed 's,$$,/,'; find . \! -type d) | cut -c 3- | sort | sed 's,^,$(2),' | $(HOST_OUT_EXECUTABLES)/fs_config -C -D $(TARGET_OUT) -S $(SELINUX_FC) -R "$(2)"
++test -d "$(1)" && (set -o pipefail; (cd "$(1)" && (find . -type d | sed 's,$$,/,' && find . \! -type d)) | cut -c 3- | sort | sed 's,^,$(2),' | $(HOST_OUT_EXECUTABLES)/fs_config -C -D $(TARGET_OUT) -S $(SELINUX_FC) -R "$(2)")
+ endef
+ 
+ define filter-out-missing-vendor
+@@ -6082,10 +6082,12 @@ endif # BUILDING_INIT_BOOT_IMAGE
+ ifneq ($(INSTALLED_VENDOR_BOOTIMAGE_TARGET),)
+ 	$(call fs_config,$(zip_root)/VENDOR_BOOT/RAMDISK,) > $(zip_root)/META/vendor_boot_filesystem_config.txt
+ endif
++ifdef BUILDING_BOOT_IMAGE
+ ifneq ($(BOARD_BUILD_SYSTEM_ROOT_IMAGE),true)
+ 	@# BOOT/RAMDISK also exists and contains the first stage ramdisk if not using BOARD_BUILD_SYSTEM_ROOT_IMAGE.
+ 	$(hide) $(call fs_config,$(zip_root)/BOOT/RAMDISK,) > $(zip_root)/META/boot_filesystem_config.txt
+ endif
++endif
+ ifneq ($(INSTALLED_RECOVERYIMAGE_TARGET),)
+ 	$(hide) $(call fs_config,$(zip_root)/RECOVERY/RAMDISK,) > $(zip_root)/META/recovery_filesystem_config.txt
+ endif

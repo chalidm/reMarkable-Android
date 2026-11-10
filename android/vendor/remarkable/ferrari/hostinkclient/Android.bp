@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Chalid Raqami
+java_library_static {
+    name: "RemarkableHostInkAccess",
+    srcs: ["src/**/*.java"],
+    platform_apis: true,
+}

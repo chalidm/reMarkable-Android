@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -eu
+
+state_dir=/home/root/.local/share/remarkable-android
+enable_file=$state_dir/deep-sleep-enabled
+disable_file=$state_dir/deep-sleep-disabled
+status_file=/run/remarkable-android/sleep-state.json
+
+usage() {
+    echo "usage: rm-android-sleepctl status|disable|enable --experimental" >&2
+    exit 2
+}
+
+gate_enabled() {
+    # Enabled by default; only the opt-out marker turns it off. The legacy
+    # acknowledgement file is still honoured so an existing opt-in reads back
+    # the same way it always did.
+    [ -f "$disable_file" ] && return 1
+    [ ! -f "$enable_file" ] && return 0
+    [ -f "$enable_file" ] &&
+        awk '
+            NR == 1 { schema = ($0 == "schema=1") }
+            NR == 2 { acknowledgement = ($0 == "acknowledged=kernel-suspend-is-experimental") }
+            END { exit !(NR == 2 && schema && acknowledgement) }
+        ' "$enable_file"
+}
+
+case "${1:-}" in
+    status)
+        if gate_enabled; then
+            echo "kernel deep sleep: enabled"
+        else
+            echo "kernel deep sleep: disabled by operator (panel standby remains enabled)"
+        fi
+        if [ -r "$status_file" ]; then
+            cat "$status_file"
+        else
+            echo "sleep coordinator status is unavailable" >&2
+            exit 1
+        fi
+        ;;
+    enable)
+        if [ "${2:-}" != --experimental ] || [ "$#" -ne 2 ]; then
+            usage
+        fi
+        mkdir -p "$state_dir"
+        rm -f "$disable_file"
+        umask 077
+        temporary=$enable_file.$$
+        trap 'rm -f "$temporary"' EXIT HUP INT TERM
+        {
+            echo 'schema=1'
+            echo 'acknowledged=kernel-suspend-is-experimental'
+        } > "$temporary"
+        mv "$temporary" "$enable_file"
+        trap - EXIT HUP INT TERM
+        echo "Experimental Android deep sleep enabled."
+        echo "Run 'rm-android-sleepctl disable' if suspend is unstable."
+        ;;
+    disable)
+        [ "$#" -eq 1 ] || usage
+        mkdir -p "$state_dir"
+        rm -f "$enable_file"
+        : > "$disable_file"
+        echo "Kernel deep sleep disabled; screen-off panel standby remains active."
+        ;;
+    *)
+        usage
+        ;;
+esac

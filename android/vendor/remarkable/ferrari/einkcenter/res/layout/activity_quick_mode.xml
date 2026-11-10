@@ -1,0 +1,370 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The navigation bar's task-less screen-mode sheet. Its window is exactly
+     this content's height: unlike the former transparent full-screen Activity,
+     opening it does not make SurfaceFlinger repaint the untouched app above.
+
+     The sheet is one fixed height on every tab (780 dp, leaving 676 dp of the
+     app visible above it). Each tab used to resize the window, and every
+     switch then had to clean the union of the old and new bands; a constant
+     height removes that class of clean. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/quick_mode_root"
+    android:layout_width="match_parent"
+    android:layout_height="780dp"
+    android:orientation="vertical"
+    android:background="@drawable/quick_mode_sheet"
+    android:paddingStart="32dp"
+    android:paddingEnd="32dp"
+    android:paddingTop="28dp"
+    android:paddingBottom="30dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <ImageView
+            android:id="@+id/quick_icon"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="2dp"
+            android:background="@drawable/icon_frame"
+            android:scaleType="fitCenter"
+            android:importantForAccessibility="no" />
+
+        <TextView
+            android:id="@+id/quick_mode_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="16dp"
+            android:textColor="@android:color/black"
+            android:textSize="24sp"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:singleLine="true"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/quick_scope"
+            style="@style/EinkTag"
+            android:layout_marginStart="16dp" />
+    </LinearLayout>
+
+    <TextView
+        style="@style/EinkValue"
+        android:layout_marginTop="8dp"
+        android:text="@string/quick_mode_subtitle" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/quick_tab_modes"
+            style="@style/EinkTab"
+            android:layout_marginEnd="4dp"
+            android:text="@string/quick_tab_modes" />
+
+        <Button
+            android:id="@+id/quick_tab_color"
+            style="@style/EinkTab"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:text="@string/quick_tab_color" />
+
+        <Button
+            android:id="@+id/quick_tab_refresh"
+            style="@style/EinkTab"
+            android:layout_marginStart="4dp"
+            android:text="@string/quick_tab_refresh" />
+    </LinearLayout>
+
+    <!-- Fixed panel: the three tabs swap content, never geometry. -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="24dp">
+
+        <GridLayout
+            android:id="@+id/quick_mode_choices"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:alignmentMode="alignMargins"
+            android:columnCount="2"
+            android:useDefaultMargins="false" />
+
+        <ScrollView
+            android:id="@+id/quick_color_panel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:overScrollMode="never"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/color_reset_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView style="@style/EinkSection"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:text="@string/color_general_section" />
+                    <Button
+                        android:id="@+id/color_reset_all"
+                        style="@style/EinkButton"
+                        android:layout_height="48dp"
+                        android:minHeight="48dp"
+                        android:paddingStart="20dp"
+                        android:paddingEnd="20dp"
+                        android:text="@string/color_reset_all" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/color_general"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:orientation="horizontal" />
+
+                <TextView
+                    android:id="@+id/color_only_label"
+                    style="@style/EinkSection"
+                    android:layout_marginTop="28dp" />
+
+                <GridLayout
+                    android:id="@+id/color_only"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:alignmentMode="alignMargins"
+                    android:columnCount="3"
+                    android:useDefaultMargins="false" />
+
+                <TextView
+                    android:id="@+id/color_only_note"
+                    style="@style/EinkCaption"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/color_only_note" />
+            </LinearLayout>
+        </ScrollView>
+
+        <LinearLayout
+            android:id="@+id/quick_refresh_panel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/refresh_scope_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <ImageButton
+                    android:id="@+id/refresh_help"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:padding="16dp"
+                    android:background="@drawable/eink_button"
+                    android:src="@drawable/ic_refresh_help"
+                    android:contentDescription="@string/refresh_help_open"
+                    android:tooltipText="@string/refresh_help_open"
+                    android:stateListAnimator="@null" />
+                <TextView
+                    android:id="@+id/refresh_scope_label"
+                    style="@style/EinkValue"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="16dp"
+                    android:layout_marginEnd="12dp"
+                    android:gravity="end|center_vertical"
+                    android:labelFor="@id/refresh_scope"
+                    android:text="@string/refresh_scope_label" />
+                <com.remarkable.eink.center.SegmentedControl
+                    android:id="@+id/refresh_scope"
+                    android:layout_width="300dp"
+                    android:layout_height="48dp" />
+            </LinearLayout>
+
+            <ScrollView
+                android:id="@+id/quick_refresh_scroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true"
+                android:overScrollMode="never"
+                android:scrollbars="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <!-- CLEANUP -->
+                    <TextView
+                        android:id="@+id/refresh_cleanup_label"
+                        style="@style/EinkSection"
+                        android:layout_marginTop="28dp"
+                        android:text="@string/section_cleanup" />
+
+                    <LinearLayout
+                        android:id="@+id/refresh_cleanup_row"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+                            <TextView android:id="@+id/refresh_idle_label" style="@style/EinkControlLabel" android:text="@string/refresh_idle" />
+                            <com.remarkable.eink.center.SegmentedControl
+                                android:id="@+id/refresh_idle"
+                                android:layout_width="match_parent"
+                                android:layout_height="56dp"
+                                android:layout_marginTop="10dp" />
+                        </LinearLayout>
+
+                        <Space android:layout_width="12dp" android:layout_height="1dp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+                            <TextView android:id="@+id/refresh_taps_label" style="@style/EinkControlLabel" android:text="@string/refresh_taps" />
+                            <com.remarkable.eink.center.SegmentedControl
+                                android:id="@+id/refresh_taps"
+                                android:layout_width="match_parent"
+                                android:layout_height="56dp"
+                                android:layout_marginTop="10dp" />
+                        </LinearLayout>
+
+                        <Space android:layout_width="12dp" android:layout_height="1dp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+                            <TextView android:id="@+id/refresh_pages_label" style="@style/EinkControlLabel" android:text="@string/refresh_pages" />
+                            <com.remarkable.eink.center.SegmentedControl
+                                android:id="@+id/refresh_pages"
+                                android:layout_width="match_parent"
+                                android:layout_height="56dp"
+                                android:layout_marginTop="10dp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- UPDATE TIMING -->
+                    <TextView
+                        android:id="@+id/refresh_timing_label"
+                        style="@style/EinkSection"
+                        android:layout_marginTop="32dp"
+                        android:text="@string/section_timing" />
+
+                    <LinearLayout
+                        android:id="@+id/refresh_timing_row"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+                            <TextView android:id="@+id/refresh_animation_label" style="@style/EinkControlLabel" android:text="@string/refresh_animation" />
+                            <com.remarkable.eink.center.SegmentedControl
+                                android:id="@+id/refresh_animation"
+                                android:layout_width="match_parent"
+                                android:layout_height="56dp"
+                                android:layout_marginTop="10dp" />
+                        </LinearLayout>
+
+                        <Space android:layout_width="12dp" android:layout_height="1dp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
+                                <TextView style="@style/EinkControlLabel"
+                                    android:layout_width="0dp"
+                                    android:layout_weight="1"
+                                    android:text="@string/refresh_delay" />
+                                <TextView
+                                    android:id="@+id/refresh_delay_label"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:textColor="@android:color/black"
+                                    android:textSize="16sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                            <com.remarkable.eink.center.EinkSlider
+                                android:id="@+id/refresh_delay"
+                                style="@style/EinkSlider"
+                                android:layout_marginTop="10dp"
+                                android:max="40" />
+                        </LinearLayout>
+
+                    </LinearLayout>
+                </LinearLayout>
+            </ScrollView>
+        </LinearLayout>
+    </FrameLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="20dp"
+        android:background="#ff999999" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_marginTop="24dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/quick_note"
+            style="@style/EinkCaption"
+            android:layout_width="0dp"
+            android:layout_weight="1" />
+
+        <Button
+            android:id="@+id/quick_revert"
+            style="@style/EinkButton"
+            android:layout_marginStart="16dp"
+            android:text="@string/revert_to_default" />
+
+        <Button
+            android:id="@+id/quick_done"
+            style="@style/EinkButton.Primary"
+            android:layout_marginStart="16dp"
+            android:text="@string/done" />
+    </LinearLayout>
+</LinearLayout>

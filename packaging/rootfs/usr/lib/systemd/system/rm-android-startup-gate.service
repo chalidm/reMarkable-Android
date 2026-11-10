@@ -1,0 +1,19 @@
+[Unit]
+Description=Hold Android input behind the current-boot Home readiness gate
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+After=local-fs.target
+Before=rm-android-sleepd.service rm-inkd.service rm-android-displayd.service rm-android-container.service
+PartOf=rm-android-container.service
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/rm-android-startup-gate --touch /dev/remarkable-touch --marker /dev/remarkable-marker --active /run/remarkable-android/startup-gate-active --ready /run/remarkable-android/ui-ready --request /run/remarkable-android/ui-ready-request --home-settled /run/remarkable-android/home-settled --display-pid /run/remarkable-android/displayd.pid
+Restart=on-failure
+RestartSec=1
+TimeoutStartSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/remarkable-android
+PrivateTmp=yes

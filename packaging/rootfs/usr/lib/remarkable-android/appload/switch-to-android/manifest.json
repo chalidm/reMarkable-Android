@@ -1,0 +1,8 @@
+{
+  "id": "remarkable-android-switch",
+  "name": "Switch to Android",
+  "loadsBackend": true,
+  "entry": "/ui/switch.qml",
+  "supportsScaling": true,
+  "canHaveMultipleFrontends": false
+}

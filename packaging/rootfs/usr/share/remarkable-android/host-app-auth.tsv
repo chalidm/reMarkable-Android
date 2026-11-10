@@ -1,0 +1,6 @@
+# APK directory (system/priv-app), package, exact HOST_* permission suffixes.
+RemarkableAndroidCompanion	com.remarkable.android	CONTROL,POWER_CONTROL
+EinkCenter	com.remarkable.eink.center	CONTROL,EINK_CONTROL,INK_CONTROL
+EinkMetricsHud	com.remarkable.eink.metrics	CONTROL,DISPLAY_METRICS
+InkPad	com.remarkable.inkpad	CONTROL,INK_CONTROL
+MarginNotes	com.remarkable.marginnotes	CONTROL,INK_CONTROL

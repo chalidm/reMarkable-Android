@@ -1,0 +1,8 @@
+# max77963-charger (Paper Pro) and max77818-charger (Move) expose the physical
+# VBUS signal. Wake the host USB broker on every edge; the target-built daemon
+# reads only its device's path, combines it with ci_hdrc.0/state, and publishes
+# the legacy DISCONNECTED/CONNECTED/CONFIGURED contract to Android.
+# RNDIS carrier is intentionally not used: it flaps during broker transactions
+# and drops when a connected PC sleeps while VBUS remains present.
+SUBSYSTEM=="power_supply", ACTION=="change", KERNEL=="max77963-charger", RUN+="/usr/bin/systemctl kill --signal=SIGUSR1 rm-android-usbd.service"
+SUBSYSTEM=="power_supply", ACTION=="change", KERNEL=="max77818-charger", RUN+="/usr/bin/systemctl kill --signal=SIGUSR1 rm-android-usbd.service"

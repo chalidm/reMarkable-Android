@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+# Android's DeviceIdleController defaults target a phone: it waits 30 minutes
+# before IDLE_PENDING and another 30 minutes before deep idle.  That is a poor
+# fit for an e-ink tablet whose host has already verified that the panel is
+# parked and every Android suspend blocker is gone.  During that hour light
+# Doze schedules repeated RTC maintenance alarms, waking the physical SoC even
+# though the user still sees the standby page.
+#
+# Keep Android in charge of its alarms and maintenance windows; only shorten
+# the two pre-idle stages.  The normal one-hour deep-idle maintenance interval
+# and AlarmClock exemptions remain untouched.
+
+runtime="${RM_ANDROID_IDLE_RUNTIME:-/usr/bin/runc}"
+container="${RM_ANDROID_IDLE_CONTAINER:-rm-android}"
+run_root="${RM_ANDROID_IDLE_RUN_ROOT:-/run/remarkable-android}"
+# Keep these fixed together with the mInactiveTimeout read-back below.  They
+# are policy, not tuning knobs: one minute preserves a bounded screen-off
+# grace at each of AOSP's two pre-idle stages.
+readonly inactive_ms=60000
+readonly idle_after_inactive_ms=60000
+
+[[ -x "$runtime" ]] || {
+    echo "Android idle policy: OCI runtime is unavailable: $runtime" >&2
+    exit 1
+}
+[[ "$inactive_ms" =~ ^[1-9][0-9]*$ &&
+   "$idle_after_inactive_ms" =~ ^[1-9][0-9]*$ ]] || {
+    echo "Android idle policy: timeouts must be positive milliseconds" >&2
+    exit 1
+}
+
+guest() {
+    "$runtime" exec "$container" "$@"
+}
+
+read_key() {
+    guest /system/bin/device_config get device_idle "$1" 2>/dev/null |
+        tr -d '\r\n'
+}
+
+write_key() {
+    guest /system/bin/device_config put device_idle "$1" "$2" >/dev/null
+}
+
+changed=0
+if [[ "$(read_key inactive_to || true)" != "$inactive_ms" ]]; then
+    write_key inactive_to "$inactive_ms"
+    changed=1
+fi
+if [[ "$(read_key idle_after_inactive_to || true)" != "$idle_after_inactive_ms" ]]; then
+    write_key idle_after_inactive_to "$idle_after_inactive_ms"
+    changed=1
+fi
+
+actual_inactive="$(read_key inactive_to)"
+actual_idle_after="$(read_key idle_after_inactive_to)"
+[[ "$actual_inactive" == "$inactive_ms" &&
+   "$actual_idle_after" == "$idle_after_inactive_ms" ]] || {
+    echo "Android idle policy: DeviceConfig read-back failed" >&2
+    exit 1
+}
+
+# DeviceConfig updates DeviceIdleController.Constants immediately, but AOSP
+# snapshots INACTIVE_TIMEOUT into mInactiveTimeout while the controller is
+# ACTIVE.  On the first boot that receives this policy, refresh that snapshot
+# through the controller's own public state machine.  This is deliberately
+# only done when needed; on later boots SettingsProvider supplies the values
+# before DeviceIdleController is constructed.
+refresh=not-needed
+device_idle_dump="$(guest /system/bin/dumpsys deviceidle)"
+if ! grep -Fq "mInactiveTimeout=+1m0s0ms" <<< "$device_idle_dump"; then
+    screen="$(guest /system/bin/dumpsys deviceidle get screen 2>/dev/null | tr -d '\r\n')"
+    charging="$(guest /system/bin/dumpsys deviceidle get charging 2>/dev/null | tr -d '\r\n')"
+    forced="$(guest /system/bin/dumpsys deviceidle get force 2>/dev/null | tr -d '\r\n')"
+    if [[ ( "$screen" == true || "$charging" == true ) && "$forced" == false ]]; then
+        must_unforce=1
+        cleanup_force() {
+            if (( must_unforce )); then
+                guest /system/bin/dumpsys deviceidle unforce >/dev/null 2>&1 || true
+            fi
+        }
+        trap cleanup_force EXIT
+        guest /system/bin/dumpsys deviceidle force-inactive >/dev/null
+        guest /system/bin/dumpsys deviceidle unforce >/dev/null
+        must_unforce=0
+        trap - EXIT
+        refresh=state-cycle
+        device_idle_dump="$(guest /system/bin/dumpsys deviceidle)"
+        grep -Fq "mInactiveTimeout=+1m0s0ms" <<< "$device_idle_dump" || {
+            echo "Android idle policy: active timeout did not refresh" >&2
+            exit 1
+        }
+    else
+        # A normal screen-on/charger transition calls becomeActiveLocked() and
+        # refreshes the snapshot. Never disturb an already-sleeping,
+        # battery-powered or explicitly forced controller merely to make the
+        # first application immediate.
+        refresh=deferred-until-wake
+    fi
+fi
+
+mkdir -p "$run_root"
+status_tmp="$run_root/.android-idle-policy.$$"
+trap 'rm -f "$status_tmp"' EXIT
+{
+    printf 'schema=1\n'
+    printf 'inactive_ms=%s\n' "$actual_inactive"
+    printf 'idle_after_inactive_ms=%s\n' "$actual_idle_after"
+    printf 'changed=%s\n' "$changed"
+    printf 'refresh=%s\n' "$refresh"
+} > "$status_tmp"
+chmod 0644 "$status_tmp"
+mv -f "$status_tmp" "$run_root/android-idle-policy"
+trap - EXIT
+
+echo "Android idle policy active: inactive=${actual_inactive}ms idle-after-inactive=${actual_idle_after}ms refresh=$refresh"

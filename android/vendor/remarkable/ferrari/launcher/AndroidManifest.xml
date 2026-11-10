@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal e-ink-first home screen. The system-only <preferred> filter
+     makes it Android's default before the first HOME launch; the positive
+     intent priority and companion HOME-role grant are independent fallbacks.
+     Launcher3 remains installed and user-selectable as the recovery home. The
+     activity is a normal window: the status bar stays visible and the
+     shade/quick settings stay reachable. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.inklauncher"
+    android:versionCode="42"
+    android:versionName="42">
+
+    <uses-permission
+        android:name="com.android.launcher3.permission.REQUEST_EINK_REFRESH" />
+    <!-- Pulling down anywhere on the home screen opens the notification shade.
+         The 36dp status bar is a small target on an 11.8" panel; the home
+         surface itself has no other vertical gesture, so it forwards one. -->
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="@string/app_label"
+        android:theme="@style/Theme.InkLauncher"
+        android:allowBackup="false"
+        android:supportsRtl="true">
+        <activity android:name=".HomeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:stateNotNeeded="true"
+            android:excludeFromRecents="true"
+            android:screenOrientation="portrait"
+            android:configChanges="keyboard|keyboardHidden|navigation|uiMode">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- PackageManager imports preferred filters from preinstalled
+                 system apps while creating a user, before ActivityTaskManager
+                 launches HOME. This prevents the first-boot resolver dialog;
+                 it does not continually overwrite a later user choice. -->
+            <preferred>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </preferred>
+        </activity>
+    </application>
+</manifest>

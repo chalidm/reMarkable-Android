@@ -1,0 +1,125 @@
+--- a/src/etnaviv/drm/etnaviv_bo_cache.c
++++ b/src/etnaviv/drm/etnaviv_bo_cache.c
+@@ -27,6 +27,8 @@
+ #include "etnaviv_priv.h"
+ #include "etnaviv_drmif.h"
+ 
++#define ETNA_BO_CACHE_MAX_BYTES (16ull * 1024ull * 1024ull)
++
+ static void add_bucket(struct etna_bo_cache *cache, int size)
+ {
+ 	unsigned i = cache->num_buckets;
+@@ -42,6 +44,18 @@
+ {
+ 	unsigned long size, cache_max_size = 64 * 1024 * 1024;
+ 
++	/*
++	 * A freed BO still pins its GEM pages.  The upstream 64 MiB bucket
++	 * ceiling limits one allocation, not the sum retained by the cache, so
++	 * every Android process can otherwise leave an effectively unbounded
++	 * amount of graphics memory behind after a transient animation.  One
++	 * etna_device is shared by a Mesa process in the Android EGL path; bound
++	 * that process-local reuse pool while retaining enough room for two
++	 * RGB565 full-screen buffers.
++	 */
++	cache->max_bytes = ETNA_BO_CACHE_MAX_BYTES;
++	INFO_MSG("BO reuse cache limit: 16 MiB");
++
+ 	/* OK, so power of two buckets was too wasteful of memory.
+ 	 * Give 3 other sizes between each power of two, to hopefully
+ 	 * cover things accurately enough.  (The alternative is
+@@ -63,6 +76,58 @@
+ 	}
+ }
+ 
++/* Called with etna_device_lock held. */
++static uint64_t cache_usage_bytes(const struct etna_bo_cache *cache)
++{
++	uint64_t bytes = 0;
++	unsigned i;
++
++	for (i = 0; i < cache->num_buckets; i++) {
++		const struct etna_bo_bucket *bucket = &cache->cache_bucket[i];
++		struct etna_bo *bo;
++
++		LIST_FOR_EACH_ENTRY(bo, &bucket->list, list)
++			bytes += bo->size;
++	}
++
++	return bytes;
++}
++
++/* Called with etna_device_lock held. */
++static bool evict_oldest(struct etna_bo_cache *cache)
++{
++	struct etna_bo *oldest = NULL;
++	unsigned i;
++
++	for (i = 0; i < cache->num_buckets; i++) {
++		struct etna_bo_bucket *bucket = &cache->cache_bucket[i];
++		struct etna_bo *candidate;
++
++		if (list_is_empty(&bucket->list))
++			continue;
++		candidate = list_entry(bucket->list.next, struct etna_bo, list);
++		if (!oldest || candidate->free_time < oldest->free_time)
++			oldest = candidate;
++	}
++
++	if (!oldest)
++		return false;
++
++	VG_BO_OBTAIN(oldest);
++	list_del(&oldest->list);
++	etna_bo_free(oldest);
++	return true;
++}
++
++/* Called with etna_device_lock held. */
++static void enforce_cache_limit(struct etna_bo_cache *cache)
++{
++	while (cache_usage_bytes(cache) > cache->max_bytes) {
++		if (!evict_oldest(cache))
++			break;
++	}
++}
++
+ /* Frees older cached buffers.  Called under etna_drm_table_lock */
+ void etna_bo_cache_cleanup(struct etna_bo_cache *cache, time_t time)
+ {
+@@ -172,8 +237,11 @@
+ int etna_bo_cache_free(struct etna_bo_cache *cache, struct etna_bo *bo)
+ {
+ 	struct etna_bo_bucket *bucket;
++	struct etna_device *dev = bo->dev;
+ 
+ 	simple_mtx_assert_locked(&etna_device_lock);
++	if (!cache->max_bytes || bo->size > cache->max_bytes)
++		return -1;
+ 
+ 	bucket = get_bucket(cache, bo->size);
+ 
+@@ -187,11 +255,12 @@
+ 		VG_BO_RELEASE(bo);
+ 		list_addtail(&bo->list, &bucket->list);
+ 		etna_bo_cache_cleanup(cache, time.tv_sec);
++		enforce_cache_limit(cache);
+ 
+ 		/* bo's in the bucket cache don't have a ref and
+ 		 * don't hold a ref to the dev:
+ 		 */
+-		etna_device_del_locked(bo->dev);
++		etna_device_del_locked(dev);
+ 
+ 		return 0;
+ 	}
+--- a/src/etnaviv/drm/etnaviv_priv.h
++++ b/src/etnaviv/drm/etnaviv_priv.h
+@@ -63,6 +63,7 @@
+ 	struct etna_bo_bucket cache_bucket[14 * 4];
+ 	unsigned num_buckets;
+ 	time_t time;
++	uint64_t max_bytes;
+ };
+ 
+ struct etna_device {

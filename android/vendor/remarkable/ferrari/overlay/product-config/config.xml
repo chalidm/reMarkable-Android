@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OverlayConfig partition configuration, staged to
+     /system/product/overlay/config/config.xml. Every Paper Pro e-ink overlay
+     is enabled and immutable: idmaps are built at boot from this file alone,
+     so overlay state carried in a preserved /data image can neither disable
+     nor reorder them. The stock AOSP overlays alongside them (display cutout
+     emulation, navigation bar modes) intentionally keep their default
+     mutable-disabled behaviour. -->
+<config>
+    <overlay package="com.remarkable.eink.framework" enabled="true" mutable="false" />
+    <overlay package="com.remarkable.eink.settingsprovider" enabled="true" mutable="false" />
+    <overlay package="com.remarkable.eink.systemui" enabled="true" mutable="false" />
+    <overlay package="com.remarkable.eink.launcher3" enabled="true" mutable="false" />
+</config>

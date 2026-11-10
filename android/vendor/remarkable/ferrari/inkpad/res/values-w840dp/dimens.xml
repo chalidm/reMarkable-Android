@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The whole toolbar has to fit one 1137dp row. It is close enough to full
+     that the buttons are sized by their text rather than given a comfortable
+     minimum; anything wider pushes the diagnostics readout off the edge. -->
+<resources>
+    <dimen name="toolbar_height">62dp</dimen>
+    <dimen name="toolbar_padding">12dp</dimen>
+    <!-- Separates the control groups so the row reads as four clusters
+         rather than one undifferentiated strip of buttons. -->
+    <dimen name="group_gap">16dp</dimen>
+    <dimen name="tool_button_padding">12dp</dimen>
+    <dimen name="tool_button_height">44dp</dimen>
+    <dimen name="tool_button_min_width">0dp</dimen>
+    <dimen name="tool_button_margin">3dp</dimen>
+    <dimen name="swatch_size">34dp</dimen>
+    <dimen name="page_label_width">84dp</dimen>
+    <dimen name="stats_width">132dp</dimen>
+</resources>

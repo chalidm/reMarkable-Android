@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+runtime=/usr/bin/runc
+container=rm-android
+runtime_dir=/run/remarkable-android
+home_marker="$runtime_dir/home-settled"
+request_marker="$runtime_dir/ui-ready-request"
+ready_marker="$runtime_dir/ui-ready"
+display_pid="$runtime_dir/displayd.pid"
+
+guest() {
+    "$runtime" exec "$container" "$@" </dev/null 2>/dev/null
+}
+
+deadline=$((SECONDS + 180))
+last_state=
+home_fallback_since=0
+provision_delivery_attempted=0
+while (( SECONDS < deadline )); do
+    boot_completed="$(guest /system/bin/getprop sys.boot_completed || true)"
+    provisioned="$(guest /system/bin/settings get global remarkable_eink_ui || true)"
+    boot_count="$(guest /system/bin/settings get global boot_count || true)"
+    provision_boot="$(guest /system/bin/settings get global remarkable_eink_resident_trim_boot || true)"
+    # Android can defer BOOT_COMPLETED for a private-UID, never-opened app.
+    # The hidden provisioner has no activity to release that queue. Complete
+    # this one mandatory system task explicitly, without exempting arbitrary
+    # apps from background limits or replaying the broadcast system-wide.
+    # Its per-boot state reconciliation also makes eventual duplicate delivery
+    # harmless. This is one bounded attempt, not a retry/refresh timer.
+    if [[ "$boot_completed" == 1 && "$boot_count" =~ ^[0-9]+$ &&
+          "$provision_boot" != "$boot_count" && "$provision_delivery_attempted" == 0 ]]; then
+        provision_delivery_attempted=1
+        echo 'Android UI readiness: delivering deferred boot-critical provisioning'
+        guest /system/bin/toybox timeout -k 2 15 /system/bin/cmd activity broadcast \
+            --user 0 -n com.remarkable.eink.provision/.BootCompletedReceiver \
+            -a android.intent.action.BOOT_COMPLETED >/dev/null || true
+        provisioned="$(guest /system/bin/settings get global remarkable_eink_ui || true)"
+        provision_boot="$(guest /system/bin/settings get global remarkable_eink_resident_trim_boot || true)"
+    fi
+    # Android 13's `cmd role` service has no get-role-holders shell command on
+    # this build. Ask PackageManager which HOME intent it would actually
+    # launch instead; this also verifies the effective selection rather than
+    # merely checking that InkLauncher appears in the role-holder database.
+    home_component="$(
+        guest /system/bin/cmd package resolve-activity --brief --user 0 \
+            -a android.intent.action.MAIN -c android.intent.category.HOME |
+            grep -F '/' | tail -n 1 || true
+    )"
+    systemui_pid="$(guest /system/bin/pidof com.android.systemui || true)"
+    launcher_pid="$(guest /system/bin/pidof com.remarkable.inklauncher || true)"
+    center_pid="$(guest /system/bin/pidof com.remarkable.eink.center || true)"
+    home_ready=0
+    [[ -f "$home_marker" ]] && home_ready=1
+    prerequisites_ready=0
+    if [[ "$boot_completed" == 1 && "$provisioned" =~ ^[0-9]+$ &&
+          "$provisioned" -ge 5 && "$boot_count" =~ ^[0-9]+$ &&
+          "$provision_boot" == "$boot_count" &&
+          "$home_component" == com.remarkable.inklauncher/* &&
+          -n "$systemui_pid" && -n "$launcher_pid" && -n "$center_pid" ]]; then
+        prerequisites_ready=1
+    fi
+    if [[ "$home_ready" == 0 && "$prerequisites_ready" == 1 ]]; then
+        if (( home_fallback_since == 0 )); then
+            home_fallback_since=$SECONDS
+        elif (( SECONDS - home_fallback_since >= 10 )); then
+            # Launcher normally publishes this marker after its current Home
+            # composition settles. If that one broadcast is lost, do not hold
+            # both input devices forever: all semantic prerequisites have
+            # been true for ten seconds, and displayd still enforces a real
+            # quiet interval plus a fresh exact-frame round trip below.
+            temporary="$home_marker.tmp.$$"
+            umask 077
+            printf 'fallback\n' > "$temporary"
+            mv -f "$temporary" "$home_marker"
+            home_ready=1
+            echo "Android UI readiness: recovered a missing Home-settled marker after stable HOME prerequisites"
+        fi
+    elif [[ "$home_ready" == 0 ]]; then
+        home_fallback_since=0
+    fi
+    state="boot=$boot_completed provision=$provisioned home=$home_ready component=${home_component//$'\n'/,} systemui=${systemui_pid:+up} launcher=${launcher_pid:+up} center=${center_pid:+up}"
+    if [[ "$state" != "$last_state" ]]; then
+        echo "Android UI readiness: $state"
+        last_state="$state"
+    fi
+    if [[ "$prerequisites_ready" == 1 && "$home_ready" == 1 ]]; then
+        break
+    fi
+    sleep 1
+done
+(( SECONDS < deadline )) || {
+    echo "Android Home did not reach the current-boot readiness contract" >&2
+    exit 1
+}
+
+temporary="$request_marker.tmp.$$"
+umask 077
+printf 'ready\n' > "$temporary"
+mv -f "$temporary" "$request_marker"
+pid="$(tr -d '\n' < "$display_pid" 2>/dev/null || true)"
+[[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || {
+    echo "Display daemon PID is unavailable for UI release" >&2
+    exit 1
+}
+kill -USR2 "$pid"
+
+deadline=$((SECONDS + 60))
+while (( SECONDS < deadline )); do
+    [[ -f "$ready_marker" ]] && {
+        echo "Android UI acknowledged after an exact, quiet Home repaint"
+        exit 0
+    }
+    sleep 1
+done
+echo "Display daemon did not acknowledge the final Home repaint" >&2
+exit 1

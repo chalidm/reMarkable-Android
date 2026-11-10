@@ -1,0 +1,4 @@
+<!-- Shadows the simulated Bluetooth HAL's vintf declaration; the real one is
+     declared by android.hardware.bluetooth@1.1-service. -->
+<manifest version="1.0" type="device">
+</manifest>

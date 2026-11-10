@@ -1,0 +1,956 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+config=/etc/remarkable-android/device.env
+runtime=/usr/bin/runc
+container=rm-android
+[[ -r "$config" && -x "$runtime" ]] || { echo "Android host configuration is missing" >&2; exit 1; }
+# shellcheck disable=SC1090
+source "$config"
+
+failures=0
+# This suite checks a stable, awake Android session. A normal screen-off stops
+# ink/display deliberately; fail as inconclusive rather than diagnosing that
+# expected transition as a crash or silently waking the tablet.
+if ! grep -Fq '"screen":"on"' /run/remarkable-android/sleep-state.json; then
+    echo 'INCONCLUSIVE  wake Android and keep it awake while running the smoke test' >&2
+    exit 2
+fi
+check() {
+    local label="$1"
+    shift
+    if "$@"; then printf 'PASS  %s\n' "$label"; else printf 'FAIL  %s\n' "$label" >&2; failures=$((failures + 1)); fi
+}
+equals() { [[ "$1" == "$2" ]]; }
+matches() { [[ "$2" =~ $1 ]]; }
+contains() { [[ "$1" == *"$2"* ]]; }
+not_contains() { [[ "$1" != *"$2"* ]]; }
+zero_or_one() { [[ "$1" == 0 || "$1" == 1 ]]; }
+enabled_bool() { [[ "$1" == Y || "$1" == y || "$1" == 1 ]]; }
+codec2_enabled() { [[ "$1" =~ ^[1-4]$ ]]; }
+known_usb_state() {
+    [[ "$1" == DISCONNECTED || "$1" == CONNECTED || "$1" == CONFIGURED ]]
+}
+not_mounted() {
+    local device="$1" block_name major_minor _mount_id _parent_id mounted_major_minor _rest
+    block_name="${device#/dev/}"
+    [[ -b "$device" && -r "/sys/class/block/$block_name/dev" ]] || return 1
+    major_minor="$(<"/sys/class/block/$block_name/dev")"
+    while read -r _mount_id _parent_id mounted_major_minor _rest; do
+        [[ "$mounted_major_minor" == "$major_minor" ]] && return 1
+    done </proc/self/mountinfo
+    return 0
+}
+file_contains() { [[ -r "$1" ]] && grep -Fq "$2" "$1"; }
+file_not_contains() { [[ -r "$1" ]] && ! grep -Fq "$2" "$1"; }
+container_file_contains() {
+    local path="$1" marker="$2"
+    "$runtime" exec "$container" /system/bin/cat "$path" 2>/dev/null |
+        /usr/bin/strings | awk -v marker="$marker" '
+            index($0, marker) { found = 1 }
+            END { exit found ? 0 : 1 }
+        '
+}
+unit_executable_contains() {
+    local unit="$1" marker="$2" pid
+    pid="$(systemctl show --property MainPID --value "$unit" 2>/dev/null || true)"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && file_contains "/proc/$pid/exe" "$marker"
+}
+unit_executable_not_contains() {
+    local unit="$1" marker="$2" pid
+    pid="$(systemctl show --property MainPID --value "$unit" 2>/dev/null || true)"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && file_not_contains "/proc/$pid/exe" "$marker"
+}
+dexopt_uses_shipped_code() {
+    local package="$1"
+    awk -v wanted="[$package]" '
+        {
+            line = $0
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+        }
+        line ~ /^\[[[:alnum:]_.-]+\]$/ && line !~ /^\[status=/ {
+            if (inside) exit
+            inside = (line == wanted)
+            next
+        }
+        inside && (index(line, "[status=speed]") ||
+                   index(line, "[status=speed-profile]") ||
+                   (index(line, "[status=verify]") &&
+                    index(line, "[reason=vdex]"))) { found = 1 }
+        END { exit found ? 0 : 1 }
+    ' <<< "$dexopt_state"
+}
+# The provisioner counts a package the base no longer ships as already
+# trimmed (the reDroid base prune removed com.android.nfc outright), so
+# consistency here must accept disabled-or-absent, never require disabled.
+resident_trimmed() {
+    contains "$disabled_packages" "package:$1" ||
+        ! contains "$all_packages" "package:$1"
+}
+resident_trim_consistent() {
+    # Version41 records observed per-package state. Explicit user enablement
+    # is respected; a DEFAULT-enabled service must not be called "trimmed".
+    if [[ -n "${resident_trim_state:-}" && "$resident_trim_state" != null ]]; then
+        local entry package expected package_state seen=,
+        for entry in ${resident_trim_state//,/ }; do
+            package=${entry%=*}; expected=${entry#*=}
+            case "$package" in com.android.nfc|com.android.printspooler) ;; *) return 1 ;; esac
+            [[ "$seen" != *",$package,"* ]] || return 1
+            seen+="$package,"
+            case "$expected" in
+                ABSENT) ! contains "$all_packages" "package:$package" || return 1 ;;
+                DISABLED) contains "$disabled_packages" "package:$package" || return 1 ;;
+                USER_ENABLED)
+                    package_state="$($runtime exec --user 1000:1000 "$container" /system/bin/dumpsys package "$package" </dev/null)"
+                    grep -Eq 'User 0:.* enabled=1( |$)' <<< "$package_state" || return 1 ;;
+                *) return 1 ;;
+            esac
+        done
+        [[ "$seen" == *,com.android.nfc,* && "$seen" == *,com.android.printspooler,* ]]
+        return
+    fi
+    case "$resident_trim" in
+        0) not_contains "$disabled_packages" 'package:com.android.nfc' &&
+           not_contains "$disabled_packages" 'package:com.android.printspooler' ;;
+        1) resident_trimmed com.android.nfc &&
+           not_contains "$disabled_packages" 'package:com.android.printspooler' ;;
+        2) resident_trimmed com.android.nfc &&
+           resident_trimmed com.android.printspooler ;;
+        *) return 1 ;;
+    esac
+}
+gpu_status_value() {
+    local key="$1"
+    [[ -r /run/remarkable-android/gpu-status ]] || return 1
+    sed -n "s/^${key}=//p" /run/remarkable-android/gpu-status | head -n 1
+}
+# Stock systemd up to 3.28 leaves the container on cgroup v1 controllers; from
+# 3.29 on only the unified v2 hierarchy exists and the container is one cgroup
+# inside the container service's delegated subtree.
+host_cgroups_unified() {
+    [[ -f /sys/fs/cgroup/cgroup.controllers ]]
+}
+unified_container_cgroup=/sys/fs/cgroup/system.slice/rm-android-container.service/rm-android
+unified_cgroup_value() {
+    [[ -r "$unified_container_cgroup/$1" ]] || return 1
+    tr -d '\n' < "$unified_container_cgroup/$1"
+}
+cgroup_value() {
+    local controller="$1" file="$2" controllers path mountpoint
+    while IFS=: read -r _ controllers path; do
+        case ",$controllers," in
+            *",$controller,"*) break ;;
+            *) path= ;;
+        esac
+    done <<< "$container_cgroups"
+    [[ -n "$path" ]] || return 1
+    mountpoint="$(awk -v wanted="$controller" '
+        $3 == "cgroup" {
+            count = split($4, options, ",")
+            for (option_index = 1; option_index <= count; ++option_index)
+                if (options[option_index] == wanted) { print $2; exit }
+        }
+    ' /proc/mounts)"
+    [[ -n "$mountpoint" && -r "$mountpoint$path/$file" ]] || return 1
+    tr -d '\n' < "$mountpoint$path/$file"
+}
+unit_masked() {
+    [[ "$(systemctl is-enabled "$1" 2>/dev/null || true)" == masked ]]
+}
+autonomous_xovi_launchers_masked() {
+    unit_masked xovi-boot.service && unit_masked xovi-tripletap.service
+}
+path_is_not_mountpoint() {
+    awk -v target="$1" '$5 == target { found = 1 } END { exit found ? 1 : 0 }' \
+        /proc/self/mountinfo
+}
+known_xovi_preference() {
+    [[ "$1" == enabled || "$1" == disabled ]]
+}
+process_absent_exact() {
+    local wanted="$1" comm process_name
+    for comm in /proc/[0-9]*/comm; do
+        [[ -r "$comm" ]] || continue
+        if IFS= read -r process_name < "$comm" 2>/dev/null &&
+           [[ "$process_name" == "$wanted" ]]; then
+            return 1
+        fi
+    done
+    return 0
+}
+health_poll_is_nonwakeup() {
+    # shellcheck disable=SC2016 # Expanded by Android's shell inside the guest.
+    "$runtime" exec "$container" /system/bin/sh -c '
+        pid="$(/system/bin/pidof android.hardware.health-service.example 2>/dev/null)" || exit 1
+        pid="${pid%% *}"
+        [ -n "$pid" ] || exit 1
+        saw_boottime=0
+        for info in /proc/$pid/fdinfo/*; do
+            [ -r "$info" ] || continue
+            clockid="$(/system/bin/sed -n "s/^clockid:[[:space:]]*//p" "$info")"
+            [ "$clockid" = 9 ] && exit 1
+            [ "$clockid" = 7 ] && saw_boottime=1
+        done
+        [ "$saw_boottime" = 1 ]
+    '
+}
+
+running="$(tr -d '\n' < "$RM_ROOT_STATE_SYSFS")"
+selected="$(/usr/sbin/rm-slotctl status --device "$RM_MMC_DEVICE" \
+    --root-state "$RM_ROOT_STATE_SYSFS" | sed -n 's/^selected_slot=//p')"
+if [[ "$RM_STOCK_SLOT" == a ]]; then
+    stock_partition="${RM_MMC_DEVICE}p2"
+else
+    stock_partition="${RM_MMC_DEVICE}p3"
+fi
+check 'running from the Android host slot' equals "$running" "$RM_ANDROID_SLOT"
+check 'Android remains the persistent boot target' equals "$selected" "$RM_ANDROID_SLOT"
+check 'running kernel matches the packaged module tree' equals "$(uname -r)" "$RM_ANDROID_KERNEL_RELEASE"
+expected_runtime_channel=android13
+if [[ "$RM_DEVICE_FAMILY" == chiappa ]]; then
+    expected_runtime_channel=android13-chiappa
+fi
+check 'versioned runtime asset channel is configured' equals \
+    "$RM_ANDROID_RUNTIME_CHANNEL" "$expected_runtime_channel"
+check 'stock root is not mounted' not_mounted "$stock_partition"
+check 'display bridge active' systemctl -q is-active rm-android-displayd
+# shellcheck disable=SC2016 # Expand the current display PID inside the probe shell.
+check 'display bridge suppresses the delayed vendor PMode transition' sh -c \
+    'pid=$(systemctl show rm-android-displayd -p MainPID --value)
+     test "$pid" -gt 0 && journalctl -b "_PID=$pid" --no-pager |
+       grep -Fq "quill: ACEP2 delayed automatic PMode disabled"'
+check 'control bridge active' systemctl -q is-active rm-androidd
+check 'predictive ink bridge active' systemctl -q is-active rm-inkd
+check 'Bluetooth controller bridge active' systemctl -q is-active rm-android-btd
+check 'Bluetooth combo-radio recovery helper installed' \
+    test -x /usr/lib/remarkable-android/bluetooth-recover
+check 'Bluetooth lease quiesce helper installed' \
+    test -x /usr/lib/remarkable-android/bluetooth-quiesce
+check 'Bluetooth controller lease held for Android' \
+    file_contains /run/remarkable-android/bluetooth-status controller=ready
+check 'stock BlueZ excluded while Android owns the controller' sh -c \
+    'test -e /run/rm-android-btd.owner && ! systemctl -q is-active bluetooth.service'
+check 'sleep coordinator active' systemctl -q is-active rm-android-sleepd
+panel_i2c_device=1-0048
+other_panel_i2c_device=0-0048
+if [[ "$RM_DEVICE_FAMILY" == chiappa ]]; then
+    panel_i2c_device=0-0048
+    other_panel_i2c_device=1-0048
+fi
+panel_vpdd_path="/sys/bus/i2c/devices/$panel_i2c_device/vpdd_timeout_ms"
+other_panel_vpdd_path="/sys/bus/i2c/devices/$other_panel_i2c_device/vpdd_timeout_ms"
+check 'target panel PMIC power state is readable' test -r "$panel_vpdd_path"
+check 'sleep coordinator executable matches the target panel PMIC' \
+    unit_executable_contains rm-android-sleepd.service "$panel_vpdd_path"
+check 'sleep coordinator executable excludes the other tablet panel PMIC' \
+    unit_executable_not_contains rm-android-sleepd.service "$other_panel_vpdd_path"
+check 'sleep coordinator requires an enabled Hall wake source' \
+    unit_executable_contains rm-android-sleepd.service \
+        'required sleep wake source did not enable'
+check 'reMarkable Android idle policy active' \
+    systemctl -q is-active rm-android-idle-policy
+check 'Android idle policy publishes state' test -r \
+    /run/remarkable-android/android-idle-policy
+check 'display bridge has elevated scheduling priority' equals \
+    "$(systemctl show -p Nice --value rm-android-displayd)" -5
+check 'ink bridge has highest host scheduling priority' equals \
+    "$(systemctl show -p Nice --value rm-inkd)" -10
+check 'sleep coordinator wake lock held while screen is active' \
+    file_contains /sys/power/wake_lock remarkable-android-sleep
+check 'obsolete lifetime display wake lock retired' \
+    file_not_contains /sys/power/wake_lock remarkable-android-display
+check 'inherited stock zram swap is active' file_contains /proc/swaps /dev/zram0
+check 'host memory watermark remains at the stock-safe value' equals \
+    "$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null || true)" 10
+# The daemons read this exact node; a wrong path fails silently and only shows
+# up as an empty battery reading in the guest.
+battery_supply=""
+for candidate in /sys/class/power_supply/*; do
+    [ "$(cat "$candidate/type" 2>/dev/null || true)" = Battery ] || continue
+    [ -r "$candidate/capacity" ] || continue
+    battery_supply="$candidate"
+    break
+done
+battery_capacity="$(cat "$battery_supply/capacity" 2>/dev/null || true)"
+check 'battery gauge reports a level' sh -c \
+    "[ -n \"$battery_capacity\" ] && [ \"$battery_capacity\" -ge 0 ] 2>/dev/null"
+check 'Android container active' systemctl -q is-active rm-android-container
+check 'host-pressure Android memory guard active' \
+    systemctl -q is-active rm-android-memguard
+check 'Health HAL battery poll cannot wake the host' health_poll_is_nonwakeup
+check 'real display release-fence provider loaded' test -c /dev/rm-sync-fence
+check 'display release-fence provider is owned by Android graphics' equals \
+    "$(stat -c %g /dev/rm-sync-fence 2>/dev/null || true)" 1003
+check 'display release fences signal and fail open' /usr/sbin/rm-sync-fence-test
+check 'global etnaviv per-draw flush tax is retired' test ! -e \
+    /var/lib/remarkable-android/rootfs/vendor/etc/init/rm-etna-flush.rc
+check 'boot-success gate active' systemctl -q is-active rm-android-boot-success
+check 'current Android lifetime permits motion acceleration' test -f \
+    /run/remarkable-android/android-ready
+check 'power-button broker active' systemctl -q is-active rm-android-powerd
+session_state="$(head -n 1 /run/rm-session/state 2>/dev/null || true)"
+check 'session broker active' systemctl -q is-active rm-android-sessiond
+check 'session state reports android' equals "${session_state:-android}" android
+check 'session transition splash installed' test -x /usr/sbin/rm-session-splash
+check 'session handoff frame available' test -s \
+    /usr/share/remarkable-android/session-switching.jpg
+check 'session switching artwork installed' test -r \
+    /usr/share/remarkable-android/session-switching.jpg
+check 'runtime staging unit installed' test -f \
+    /usr/lib/systemd/system/rm-android-runtime-stage.service
+check 'Android host developer-password synchronizer installed' sh -c \
+    'test -x /usr/lib/remarkable-android/sync-developer-password &&
+     systemctl cat rm-android-container.service |
+       grep -Fqx "ExecStartPre=-/usr/lib/remarkable-android/sync-developer-password"'
+check 'xochitl gated off' sh -c \
+    'systemctl -q is-active xochitl && exit 1; [ ! -e /run/rm-session/xochitl-allowed ]'
+# The stock USB document server (DeviceWebServer/xofm.modules.webusb) lives in
+# xochitl itself.  Unit inactivity alone is not enough: a process left behind
+# by a failed teardown would keep the stock WebUI alive over usb0/usb1 while
+# Android adds MTP to the same composite gadget.
+check 'stock xochitl WebUSB owner is absent' process_absent_exact xochitl
+check 'xochitl session gate installed' test -f \
+    /etc/systemd/system/xochitl.service.d/zz-rm-session.conf
+check 'autonomous XOVI launchers masked' autonomous_xovi_launchers_masked
+check 'upstream XOVI overlay does not hide the session gate' \
+    path_is_not_mountpoint /etc/systemd/system/xochitl.service.d
+check 'XOVI runtime injection absent from Android' sh -c \
+    'test ! -e /run/systemd/system/xochitl.service.d/50-rm-session-xovi.conf &&
+     test ! -e /run/rm-session/xovi-dropin-owned &&
+     test ! -e /run/rm-session/xovi-overlay-cleanup-allowed &&
+     test ! -e /run/rm-session/menu-bridge-ready'
+check 'direct Android stock-menu runtime installed' sh -c \
+    'test -s /usr/lib/remarkable-android/stock-menu/xovi.so &&
+     test -s /usr/lib/remarkable-android/stock-menu/extensions.d/qt-resource-rebuilder.so &&
+     test -s /usr/lib/remarkable-android/stock-menu/extensions.d/rm-android-session-bridge.so &&
+     test -s /usr/lib/remarkable-android/stock-menu/exthome/qt-resource-rebuilder/remarkable-android-menu.qmd &&
+     test -d /usr/lib/remarkable-android/stock-menu/services/xochitl.service/extensions.d &&
+     test -d /usr/lib/remarkable-android/stock-menu/services/xochitl.service/exthome'
+check 'AppLoad Android launcher payload installed' sh -c \
+    'test -x /usr/lib/remarkable-android/appload/switch-to-android/backend/entry &&
+     test -s /usr/lib/remarkable-android/appload/switch-to-android/manifest.json &&
+     test -s /usr/lib/remarkable-android/appload/switch-to-android/resources.rcc'
+check 'AppLoad Android launcher absent outside stock session' sh -c \
+    'test ! -e /run/rm-session/appload-switch-to-android &&
+     test ! -L /run/rm-session/appload-switch-to-android &&
+     test ! -L /home/root/xovi/exthome/appload/remarkable-android'
+# The substitutions are intentionally evaluated by the nested sh -c.
+# shellcheck disable=SC2016
+check 'owner XOVI menu links absent outside stock session' sh -c \
+    '[ "$(readlink /home/root/xovi/extensions.d/rm-android-session-bridge.so 2>/dev/null || true)" != /usr/lib/remarkable-android/stock-menu/extensions.d/rm-android-session-bridge.so ] &&
+     [ "$(readlink /home/root/xovi/exthome/qt-resource-rebuilder/remarkable-android-menu.qmd 2>/dev/null || true)" != /usr/lib/remarkable-android/stock-menu/exthome/qt-resource-rebuilder/remarkable-android-menu.qmd ]'
+xovi_preference_file=/home/root/.local/share/remarkable-android/xovi-session-enabled
+xovi_preference="$(head -n 1 "$xovi_preference_file" 2>/dev/null || echo disabled)"
+check 'XOVI stock-session preference is valid' \
+    known_xovi_preference "$xovi_preference"
+check 'XOVI overlay cleanup helper installed' test -f \
+    /usr/lib/systemd/system/rm-xovi-overlay-cleanup.service
+check 'uinput available for power-key replay' test -e \
+    "/usr/lib/modules/$(uname -r)/kernel/drivers/input/misc/uinput.ko"
+# The v1 freezer is reserved for the warm session switch. Ordinary Android
+# sleep leaves the guest running so alarms and blocker transitions can wake it.
+if host_cgroups_unified; then
+    check 'container cgroup carries the unified freezer' test -w \
+        "$unified_container_cgroup/cgroup.freeze"
+else
+    check 'freezer cgroup controller mounted' sh -c \
+        'grep -qE "^freezer[[:space:]]" /proc/cgroups && grep -q freezer /proc/mounts'
+fi
+
+android_release="$($runtime exec "$container" /system/bin/getprop ro.build.version.release 2>/dev/null || true)"
+android_sdk="$($runtime exec "$container" /system/bin/getprop ro.build.version.sdk 2>/dev/null || true)"
+android_model="$($runtime exec "$container" /system/bin/getprop ro.product.model 2>/dev/null || true)"
+boot_completed="$($runtime exec "$container" /system/bin/getprop sys.boot_completed 2>/dev/null || true)"
+idle_inactive_ms="$($runtime exec "$container" /system/bin/device_config get \
+    device_idle inactive_to 2>/dev/null || true)"
+idle_after_inactive_ms="$($runtime exec "$container" /system/bin/device_config get \
+    device_idle idle_after_inactive_to 2>/dev/null || true)"
+density="$($runtime exec "$container" /system/bin/getprop ro.sf.lcd_density 2>/dev/null || true)"
+composition_format="$($runtime exec "$container" /system/bin/getprop \
+    ro.surface_flinger.default_composition_pixel_format 2>/dev/null || true)"
+touch_timer_ms="$($runtime exec "$container" /system/bin/getprop \
+    ro.surface_flinger.set_touch_timer_ms 2>/dev/null || true)"
+idle_timer_ms="$($runtime exec "$container" /system/bin/getprop \
+    ro.surface_flinger.set_idle_timer_ms 2>/dev/null || true)"
+hwui_cache_foreground="$($runtime exec "$container" /system/bin/getprop \
+    ro.remarkable.hwui_gpu_cache_foreground_mb 2>/dev/null || true)"
+hwui_cache_background="$($runtime exec "$container" /system/bin/getprop \
+    ro.remarkable.hwui_gpu_cache_background_mb 2>/dev/null || true)"
+task_snapshot_entries="$($runtime exec "$container" /system/bin/getprop \
+    ro.remarkable.task_snapshot_cache_entries 2>/dev/null || true)"
+display="$($runtime exec "$container" /system/bin/wm size 2>/dev/null || true)"
+surface_flinger="$($runtime exec "$container" /system/bin/dumpsys SurfaceFlinger \
+    2>/dev/null || true)"
+expected_hwc_label='Paper Pro'
+[[ "$RM_DEVICE_FAMILY" == chiappa ]] && expected_hwc_label='Paper Pro Move'
+composer="$(grep -m1 "$expected_hwc_label HWC" <<< "$surface_flinger" || true)"
+gpu_full_composer="$(grep -m1 '^gpuFull frames=' <<< "$surface_flinger" || true)"
+composer_probe="$(grep -m1 'directProbe' <<< "$surface_flinger" || true)"
+allocator="$($runtime exec "$container" /system/bin/getprop ro.hardware.gralloc 2>/dev/null || true)"
+egl="$($runtime exec "$container" /system/bin/getprop ro.hardware.egl 2>/dev/null || true)"
+vulkan="$($runtime exec "$container" /system/bin/getprop ro.hardware.vulkan 2>/dev/null || true)"
+gles_version="$($runtime exec "$container" /system/bin/getprop ro.opengles.version \
+    2>/dev/null || true)"
+gbm_device="$($runtime exec "$container" /system/bin/getprop gralloc.gbm.device \
+    2>/dev/null || true)"
+gpu_requested="$(gpu_status_value requested 2>/dev/null || true)"
+gpu_selected="$(gpu_status_value selected 2>/dev/null || true)"
+gpu_reason="$(gpu_status_value reason 2>/dev/null || true)"
+gpu_cache_sync="$(cat /sys/module/etnaviv/parameters/dmabuf_cache_sync 2>/dev/null || true)"
+host_render="$(gpu_status_value host_node 2>/dev/null || true)"
+expected_container_render="$(gpu_status_value guest_node 2>/dev/null || true)"
+gpu_driver=""
+if [[ -n "$host_render" ]]; then
+    gpu_driver="$(basename "$(readlink -f "/sys/class/drm/${host_render##*/}/device/driver" \
+        2>/dev/null || true)")"
+fi
+# shellcheck disable=SC2016
+container_render="$($runtime exec "$container" /system/bin/sh -c \
+    'for node in /dev/dri/renderD*; do [ -c "$node" ] && { echo "$node"; break; }; done' \
+    2>/dev/null || true)"
+# shellcheck disable=SC2016
+container_card="$($runtime exec "$container" /system/bin/sh -c \
+    'for node in /dev/dri/card*; do [ -e "$node" ] && { echo "$node"; break; }; done' \
+    2>/dev/null || true)"
+host_card_driver="$(basename "$(readlink -f /sys/class/drm/card0/device/driver \
+    2>/dev/null || true)")"
+netd_state="$($runtime exec "$container" /system/bin/getprop init.svc.netd 2>/dev/null || true)"
+netd_service="$($runtime exec "$container" /system/bin/service check netd 2>/dev/null || true)"
+a2dp_source_profile="$($runtime exec "$container" /system/bin/getprop \
+    bluetooth.profile.a2dp.source.enabled 2>/dev/null || true)"
+avrcp_target_profile="$($runtime exec "$container" /system/bin/getprop \
+    bluetooth.profile.avrcp.target.enabled 2>/dev/null || true)"
+a2dp_offload_supported="$($runtime exec "$container" /system/bin/getprop \
+    ro.bluetooth.a2dp_offload.supported 2>/dev/null || true)"
+bluetooth_audio_provider="$($runtime exec "$container" /system/bin/service check \
+    android.hardware.bluetooth.audio.IBluetoothAudioProviderFactory/default \
+    2>/dev/null || true)"
+codec2_mode="$($runtime exec "$container" /system/bin/getprop \
+    debug.stagefright.ccodec 2>/dev/null || true)"
+codec2_audio_decoder="$($runtime exec "$container" /system/bin/dumpsys \
+    media.player 2>/dev/null | grep -m1 'c2.android.mp3.decoder' || true)"
+touch_caps="$($runtime exec "$container" /system/bin/getevent -lp /dev/input/event3 2>/dev/null || true)"
+hall_caps="$($runtime exec "$container" /system/bin/getevent -lp /dev/input/event1 2>/dev/null || true)"
+# EventHub opens evdev nodes O_RDWR. A read-only getevent probe is insufficient:
+# it allowed a cgroup-policy regression to pass while Android silently registered
+# no physical input devices. Exercise the same access mode and verify the live
+# InputReader inventory as separate safety gates.
+# shellcheck disable=SC2016
+input_rw_open="$($runtime exec "$container" /system/bin/sh -c \
+    'for node in /dev/input/event1 /dev/input/event2 /dev/input/event3; do
+         exec 3<>"$node" || exit 1
+         exec 3>&-
+     done
+     echo ready' 2>/dev/null || true)"
+input_reader_state="$($runtime exec "$container" /system/bin/dumpsys input 2>/dev/null || true)"
+container_cgroups="$($runtime exec "$container" /system/bin/cat /proc/self/cgroup 2>/dev/null || true)"
+if host_cgroups_unified; then
+    # runc 1.4 maps the OCI share value 512 to cpu.weight 59 (1024 -> 100).
+    expected_cpu_weight=59
+    cpu_shares="$(unified_cgroup_value cpu.weight 2>/dev/null || true)"
+    pids_max="$(unified_cgroup_value pids.max 2>/dev/null || true)"
+    container_freezer=UNKNOWN
+    if grep -qx 'frozen 0' "$unified_container_cgroup/cgroup.events" 2>/dev/null; then
+        container_freezer=THAWED
+    fi
+    check 'container memory cap is enforced on the unified hierarchy' matches \
+        '^[0-9]+$' "$(unified_cgroup_value memory.max 2>/dev/null || true)"
+    check 'container memory+swap cap is enforced on the unified hierarchy' matches \
+        '^[0-9]+$' "$(unified_cgroup_value memory.swap.max 2>/dev/null || true)"
+    check 'container keeps no v2 reclaim protection' equals \
+        "$(unified_cgroup_value memory.low 2>/dev/null || true)" 0
+    # The guest runs in its own cgroup namespace rooted at the container
+    # cgroup, so its process groups nest below it and stay under the freeze
+    # and the caps. Seen from the host, Android's init must sit exactly there.
+    container_init_pid="$($runtime state "$container" 2>/dev/null |
+        sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    container_init_cgroup=
+    if [[ "$container_init_pid" =~ ^[0-9]+$ ]]; then
+        container_init_cgroup="$(sed -n 's/^0:://p' "/proc/$container_init_pid/cgroup" 2>/dev/null || true)"
+    fi
+    check 'Android init runs in the delegated container cgroup' equals \
+        "$container_init_cgroup" /system.slice/rm-android-container.service/rm-android
+    # A nice value only counts inside a service once the cpu controller is on,
+    # so the priority of the display path over the container is carried by the
+    # service weights of the unified overlay. A missing weight would not fail a
+    # boot; it would surface as display latency under load.
+    unified_services=/sys/fs/cgroup/system.slice
+    check 'container service keeps half the default CPU weight' equals \
+        "$(cat "$unified_services/rm-android-container.service/cpu.weight" 2>/dev/null || true)" 50
+    check 'display service outweighs the container on the unified hierarchy' equals \
+        "$(cat "$unified_services/rm-android-displayd.service/cpu.weight" 2>/dev/null || true)" 305
+    if [[ -d "$unified_services/rm-inkd.service" ]]; then
+        check 'ink service outweighs the container on the unified hierarchy' equals \
+            "$(cat "$unified_services/rm-inkd.service/cpu.weight" 2>/dev/null || true)" 932
+    fi
+else
+    expected_cpu_weight=512
+    cpu_shares="$(cgroup_value cpu cpu.shares 2>/dev/null || true)"
+    pids_max="$(cgroup_value pids pids.max 2>/dev/null || true)"
+    # Reads $container_cgroups, so this must stay below its capture; the mounted
+    # check for the controller itself lives with the host-side checks above.
+    container_freezer="$(cgroup_value freezer freezer.state 2>/dev/null || true)"
+fi
+check 'container freezer state is thawed' equals "$container_freezer" THAWED
+lpgpr_dir="${RM_ROOT_STATE_SYSFS%/root_part}"
+lpgpr_host_state=missing
+if [[ -r "$RM_ROOT_STATE_SYSFS" && -r "$lpgpr_dir/swu_status" &&
+      -r "$lpgpr_dir/roota_errcnt" ]]; then
+    lpgpr_host_state=present
+fi
+# `$1` is intentionally expanded by Android's /system/bin/sh, not this host script.
+# shellcheck disable=SC2016
+lpgpr_state="$($runtime exec "$container" /system/bin/sh -c \
+    'if [ -e "$1/swu_status" ] || [ -e "$1/roota_errcnt" ]; then echo visible; else echo masked; fi' \
+    rm-smoke "$lpgpr_dir" \
+    2>/dev/null || true)"
+# The e-ink UI defaults are applied by the companion's BOOT_COMPLETED
+# receiver, which can land shortly after sys.boot_completed flips. The UI
+# marker persists across boots, so also wait for the resident-trim marker to
+# match this boot before sampling either result.
+boot_count="$($runtime exec "$container" /system/bin/settings get global \
+    boot_count 2>/dev/null || true)"
+eink_marker=""
+resident_trim_boot=""
+for _ in $(seq 1 30); do
+    eink_marker="$($runtime exec "$container" /system/bin/settings get global \
+        remarkable_eink_ui 2>/dev/null || true)"
+    resident_trim_boot="$($runtime exec "$container" /system/bin/settings get global \
+        remarkable_eink_resident_trim_boot 2>/dev/null || true)"
+    [[ "$eink_marker" == 5 && "$resident_trim_boot" == "$boot_count" ]] && break
+    sleep 3
+done
+resident_trim="$($runtime exec "$container" /system/bin/settings get global \
+    remarkable_eink_resident_trim 2>/dev/null || true)"
+resident_trim_state="$($runtime exec "$container" /system/bin/settings get global \
+    remarkable_eink_resident_trim_state </dev/null 2>/dev/null || true)"
+disabled_packages="$($runtime exec "$container" /system/bin/pm list packages -d \
+    2>/dev/null || true)"
+all_packages="$($runtime exec "$container" /system/bin/pm list packages \
+    2>/dev/null || true)"
+dexopt_state="$($runtime exec "$container" /system/bin/dumpsys package dexopt \
+    2>/dev/null || true)"
+window_scale="$($runtime exec "$container" /system/bin/settings get global \
+    window_animation_scale 2>/dev/null || true)"
+transition_scale="$($runtime exec "$container" /system/bin/settings get global \
+    transition_animation_scale 2>/dev/null || true)"
+animator_scale="$($runtime exec "$container" /system/bin/settings get global \
+    animator_duration_scale 2>/dev/null || true)"
+lid_behavior="$($runtime exec "$container" /system/bin/settings get global \
+    lid_behavior 2>/dev/null || true)"
+settings_large_screen="$($runtime exec "$container" /system/bin/settings get global \
+    settings_support_large_screen 2>/dev/null || true)"
+overlay_state="$($runtime exec "$container" /system/bin/cmd overlay list --user 0 \
+    2>/dev/null || true)"
+# The framework palette overlay is immutable and applied by OverlayConfig in
+# the zygote, so it never appears in the OverlayManager list; prove it end to
+# end by resolving the light-theme accent through the live resource tables.
+resolved_accent="$($runtime exec "$container" /system/bin/cmd overlay lookup --user 0 \
+    android android:color/system_accent1_600 2>/dev/null | tr -d '[:space:]' || true)"
+home_activity="$($runtime exec "$container" /system/bin/cmd package resolve-activity \
+    --brief -a android.intent.action.MAIN -c android.intent.category.HOME \
+    2>/dev/null | tail -1 || true)"
+blur_support="$($runtime exec "$container" /system/bin/getprop \
+    ro.surface_flinger.supports_background_blur 2>/dev/null || true)"
+# Performance and feature layers (docs/PERFORMANCE.md, BRIGHTNESS.md).
+low_ram="$($runtime exec "$container" /system/bin/getprop ro.config.low_ram 2>/dev/null || true)"
+lmkd_service="$($runtime exec "$container" /system/bin/getprop init.svc.lmkd 2>/dev/null || true)"
+lmkd_guard_enter="$($runtime exec "$container" /system/bin/getprop \
+    ro.lmk.cgroup_memsw_kill_percentage 2>/dev/null || true)"
+lmkd_guard_recover="$($runtime exec "$container" /system/bin/getprop \
+    ro.lmk.cgroup_memsw_recovery_percentage 2>/dev/null || true)"
+lmkd_guard_interval="$($runtime exec "$container" /system/bin/getprop \
+    ro.lmk.cgroup_memsw_kill_interval_ms 2>/dev/null || true)"
+lmkd_guard_backoff="$($runtime exec "$container" /system/bin/getprop \
+    ro.lmk.cgroup_memsw_kill_backoff_max_ms 2>/dev/null || true)"
+lmkd_guard_sample="$($runtime exec "$container" /system/bin/getprop \
+    ro.lmk.cgroup_memsw_sample_interval_ms 2>/dev/null || true)"
+usb_broker_property="$($runtime exec "$container" /system/bin/getprop \
+    ro.vendor.remarkable.usb_broker 2>/dev/null || true)"
+usb_gadget_hal_state="$($runtime exec "$container" /system/bin/getprop \
+    init.svc.vendor.usb-gadget-ferrari 2>/dev/null || true)"
+usb_service_state="$($runtime exec "$container" /system/bin/dumpsys usb \
+    2>/dev/null || true)"
+usb_kernel_state="$(head -n 1 \
+    /run/remarkable-android-guest/android_usb/android0/state 2>/dev/null || true)"
+settings_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.android.settings 2>/dev/null || true)"
+# The frontlight HAL is an AIDL service registered with servicemanager;
+# service list is the reliable probe (lshal misses it on this image).
+lights_hal="$($runtime exec "$container" /system/bin/service list 2>/dev/null | \
+    grep -c 'android.hardware.light' || true)"
+power_hal="$($runtime exec "$container" /system/bin/service list 2>/dev/null | \
+    grep -c 'android.hardware.power.IPower/default' || true)"
+frontlight_max="$(cat /sys/class/backlight/rm_frontlight/max_brightness 2>/dev/null || true)"
+eink_center="$($runtime exec "$container" /system/bin/pm path com.remarkable.eink.center \
+    2>/dev/null | grep -c '.apk' || true)"
+eink_center_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.remarkable.eink.center 2>/dev/null || true)"
+margin_notes_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.remarkable.marginnotes 2>/dev/null || true)"
+system_ui_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.android.systemui 2>/dev/null || true)"
+launcher_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.android.launcher3 2>/dev/null || true)"
+systemui_overlay_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.remarkable.eink.systemui 2>/dev/null || true)"
+launcher_overlay_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.remarkable.eink.launcher3 2>/dev/null || true)"
+framework_overlay_package="$($runtime exec "$container" /system/bin/dumpsys package \
+    com.remarkable.eink.framework 2>/dev/null || true)"
+task_snapshot_format="$($runtime exec "$container" /system/bin/cmd overlay lookup --user 0 \
+    android android:bool/config_use16BitTaskSnapshotPixelFormat 2>/dev/null | \
+    tr -d '[:space:]' || true)"
+task_snapshot_preload="$($runtime exec "$container" /system/bin/cmd overlay lookup --user 0 \
+    com.android.launcher3 com.android.launcher3:bool/config_enableTaskSnapshotPreloading \
+    2>/dev/null | tr -d '[:space:]' || true)"
+status_bar_icon_exclusions="$($runtime exec "$container" /system/bin/cmd overlay lookup \
+    --user 0 com.android.systemui \
+    com.android.systemui:array/config_statusBarIconsToExclude 2>/dev/null || true)"
+fast_ink_state="$($runtime exec "$container" /system/bin/settings get secure \
+    remarkable_fast_ink_active 2>/dev/null || true)"
+pen_refresh_state="$($runtime exec "$container" /system/bin/settings get secure \
+    remarkable_pen_refresh_active 2>/dev/null || true)"
+host_pen_refresh_state="$(head -n 1 \
+    /run/remarkable-android/pen-refresh-active 2>/dev/null || true)"
+power_menu="$($runtime exec "$container" /system/bin/cmd package resolve-activity \
+    --brief -n com.remarkable.android/.PowerMenuActivity 2>/dev/null | grep -c 'PowerMenu' || true)"
+check "Android $RM_ANDROID_VERSION userspace" equals "$android_release" "$RM_ANDROID_VERSION"
+check "Android SDK $RM_ANDROID_SDK" equals "$android_sdk" "$RM_ANDROID_SDK"
+check 'MTP advertises the reMarkable Android device name' equals \
+    "$android_model" "$RM_ANDROID_DEVICE_NAME"
+check 'Android framework boot completed' equals "$boot_completed" 1
+check "native display density is $RM_ANDROID_DPI dpi" equals "$density" "$RM_ANDROID_DPI"
+check 'SurfaceFlinger requests native RGB565 composition' equals "$composition_format" 4
+check "native logical resolution is ${RM_ANDROID_WIDTH}x${RM_ANDROID_HEIGHT}" \
+    contains "$display" "${RM_ANDROID_WIDTH}x${RM_ANDROID_HEIGHT}"
+check "$expected_hwc_label HWC 1.5 hardware composer loaded" \
+    contains "$composer" "$expected_hwc_label HWC 1.5"
+check 'frame protocol v3 and HWC timing counters active' contains "$composer" 'protocol=3'
+check 'complete-scene client-target HWC path installed' contains \
+    "$gpu_full_composer" 'completeTarget=yes'
+check 'complete-scene path has no presentation failures' contains \
+    "$gpu_full_composer" 'failures=0'
+check 'GPU runtime gate published a decision' test -r /run/remarkable-android/gpu-status
+check 'GPU runtime gate used configured policy' equals "$gpu_requested" "$RM_ANDROID_GPU_MODE"
+if [[ "$gpu_requested" == software ]]; then
+    check 'explicit software GPU policy was honored' equals "$gpu_selected" software
+else
+    check 'hardware-required GPU policy was honored' equals "$gpu_selected" hardware
+fi
+check 'stock imx-drm retains DRM card0' equals "$host_card_driver" imx-drm
+check 'Android cannot see the host DRM primary node' equals "$container_card" ''
+check 'curated DRM source contains no primary node' test ! -e /run/remarkable-android/dri/card0
+if [[ "$gpu_selected" == hardware ]]; then
+    check 'hardware GPU decision passed every runtime gate' equals "$gpu_reason" ready
+    # shellcheck disable=SC2016  # evaluated by the nested shell with $1
+    check 'hardware GPU status names a host render node' sh -c \
+        'case "$1" in /dev/dri/renderD[0-9]*) test -c "$1" ;; *) exit 1 ;; esac' \
+        gpu-smoke "$host_render"
+    check 'native Vivante GPU bound to etnaviv' equals "$gpu_driver" etnaviv
+    check 'etnaviv synchronizes cached DMA-BUF CPU reads' enabled_bool \
+        "$gpu_cache_sync"
+    check 'only curated DRM render node is visible inside Android' \
+        equals "$container_render" "$expected_container_render"
+    check 'GBM uses the curated render node' equals "$gbm_device" "$expected_container_render"
+    check 'cacheable Mesa GBM gralloc selected for native GPU' equals \
+        "$allocator" ferrari_gbm
+    check 'Mesa EGL selected for native GPU' equals "$egl" mesa
+    check 'generic etnaviv cross-context publication repair installed' \
+        container_file_contains /vendor/lib64/dri/libgallium_dri.so \
+        'rm-etna: eager submission auto-enabled'
+    check 'etnaviv freed-BO cache is bounded to 16 MiB' \
+        container_file_contains /vendor/lib64/dri/libgallium_dri.so \
+        'BO reuse cache limit: 16 MiB'
+    check 'Mesa EGL provides GPU-backed preserved window buffers' \
+        container_file_contains /vendor/lib64/egl/libEGL_mesa.so.1.0.0 \
+        'Android EGL preserved-buffer GPU blit active'
+    check 'etnaviv advertises its supported GLES 2.0 profile' equals "$gles_version" 131072
+    check 'linear GPU client target passes the direct-frame probe' \
+        contains "$composer_probe" 'directProbe result=0 reasons=0x0'
+    check 'hardware GPU frames bypass guest CPU staging' \
+        not_contains "$composer" 'direct=0 '
+elif [[ "$gpu_selected" == software && "$gpu_requested" == software ]]; then
+    check 'explicit software mode exposes no DRM render node' equals "$container_render" ''
+    check 'explicit software gralloc selected without a render node' equals "$allocator" redroid
+    check 'explicit ANGLE EGL selected without a render node' equals "$egl" angle
+    check 'explicit software mode retains the GLES 3.2 feature profile' equals "$gles_version" 196610
+else
+    check 'GPU runtime decision matches the configured policy' sh -c 'exit 1'
+fi
+check 'complete Vulkan feature retained through Pastel' equals "$vulkan" pastel
+check 'Android netd remains running' equals "$netd_state" running
+check 'Android netd Binder service published' contains "$netd_service" 'found'
+check 'Bluetooth A2DP source profile enabled' equals "$a2dp_source_profile" true
+check 'Bluetooth AVRCP target profile enabled' equals "$avrcp_target_profile" true
+check 'Bluetooth media stays on software encoding' equals "$a2dp_offload_supported" false
+check 'Bluetooth Audio AIDL provider registered' equals "$bluetooth_audio_provider" \
+    'Service android.hardware.bluetooth.audio.IBluetoothAudioProviderFactory/default: found'
+check 'software Codec2 media path enabled' codec2_enabled "$codec2_mode"
+check 'Codec2 system DMA heap exposed' "$runtime" exec "$container" \
+    /system/bin/test -c /dev/dma_heap/system
+check 'software audio decoders published' contains "$codec2_audio_decoder" \
+    'c2.android.mp3.decoder'
+check 'audio HAL contains the Bluetooth AIDL provider loader' \
+    container_file_contains /vendor/bin/hw/android.hardware.audio.service \
+    createIBluetoothAudioProviderFactory
+check 'Bluetooth AudioFlinger module installed' "$runtime" exec "$container" \
+    /system/bin/test -r /vendor/lib64/hw/audio.bluetooth.default.so
+check 'Bluetooth audio common vendor dependency installed' "$runtime" exec "$container" \
+    /system/bin/test -r /vendor/lib64/android.hardware.audio.common@5.0.so
+check 'Bluetooth audio HIDL 2.0 vendor dependency installed' "$runtime" exec "$container" \
+    /system/bin/test -r /vendor/lib64/android.hardware.bluetooth.audio@2.0.so
+check 'Bluetooth audio HIDL 2.1 vendor dependency installed' "$runtime" exec "$container" \
+    /system/bin/test -r /vendor/lib64/android.hardware.bluetooth.audio@2.1.so
+check 'AudioPolicy includes the Bluetooth module' "$runtime" exec "$container" \
+    /system/bin/grep -Fq 'bluetooth_audio_policy_configuration_7_0.xml' \
+    /vendor/etc/audio_policy_configuration.xml
+check 'AudioPolicy exposes an A2DP output' "$runtime" exec "$container" \
+    /system/bin/grep -Fq 'AUDIO_DEVICE_OUT_BLUETOOTH_A2DP' \
+    /vendor/etc/bluetooth_audio_policy_configuration_7_0.xml
+check 'Elan finger device is mapped' contains "$touch_caps" 'Elan touch input'
+check 'Elan finger device does not advertise pressure' not_contains "$touch_caps" ABS_MT_PRESSURE
+check 'Elan finger device does not advertise hover distance' not_contains "$touch_caps" ABS_MT_DISTANCE
+check 'Hall switch device is mapped into Android' contains "$hall_caps" 'Hall effect sensors'
+check 'Hall switch exposes the folio sensor' contains "$hall_caps" 'SW_LID'
+check 'Hall switch exposes the pen-holder sensor' contains "$hall_caps" 'SW_PEN_INSERTED'
+check 'Android can open every physical input device read/write' equals "$input_rw_open" ready
+check 'InputReader registered the touchscreen' contains "$input_reader_state" 'Elan touch input'
+check 'InputReader registered the pen' contains "$input_reader_state" 'Elan marker input'
+check 'InputReader registered the Hall sensors' contains "$input_reader_state" 'Hall effect sensors'
+check 'Android CPU shares leave headroom for display services' equals "$cpu_shares" "$expected_cpu_weight"
+check 'Android process count is bounded' equals "$pids_max" 4096
+check 'host-brokered USB product policy is active' equals "$usb_broker_property" true
+check 'guest USB gadget HAL remains running' equals "$usb_gadget_hal_state" running
+check 'USB and Bluetooth are reachable through the restricted guest mount' \
+    /usr/lib/remarkable-android/check-guest-interfaces
+check 'USB gadget broker is running' systemctl is-active --quiet rm-android-usbd.service
+check 'USB broker preserves both SSH lifeline functions' file_contains \
+    /run/remarkable-android/usb-state.json '"lifeline":true'
+check 'USB broker publishes crash-recovery transaction state' file_contains \
+    /run/remarkable-android/usb-state.json '"schema":2'
+check 'USB broker has no unfinished topology transaction' file_contains \
+    /run/remarkable-android/usb-state.json '"transactionPending":false'
+check 'USB network validation is not stranded' file_contains \
+    /run/remarkable-android/usb-state.json '"networkValidationPending":false'
+check 'USB broker publishes restore-state telemetry' file_contains \
+    /run/remarkable-android/usb-state.json '"restorePending":'
+check 'host USB state is a valid legacy device state' known_usb_state \
+    "$usb_kernel_state"
+check 'USB broker publishes the guest-visible state' file_contains \
+    /run/remarkable-android/usb-state.json \
+    "\"androidState\":\"$usb_kernel_state\""
+check 'guest UsbDeviceManager exists for MTP' contains "$usb_service_state" 'device_manager'
+check 'guest sees the live host-published USB state' contains \
+    "$usb_service_state" "kernel_state=$usb_kernel_state"
+check 'broker-aware USB preferences package is active' contains \
+    "$settings_package" 'versionCode=35'
+check 'discovered host boot-state attributes exist' equals "$lpgpr_host_state" present
+check 'Android cannot see discovered host boot-state attributes' equals "$lpgpr_state" masked
+check 'e-ink UI defaults provisioned' equals "$eink_marker" 5
+check 'native Android folio sleep policy is enabled' equals "$lid_behavior" 1
+check 'Settings uses persistent two-pane tablet layout' equals "$settings_large_screen" true
+check 'resident package trim ran this Android boot' equals \
+    "$resident_trim_boot" "$boot_count"
+check 'resident packages are trimmed one per boot' resident_trim_consistent
+for package in com.android.settings com.android.systemui com.android.launcher3 \
+               com.remarkable.android \
+               com.remarkable.eink.provision com.remarkable.inklauncher \
+               com.remarkable.eink.center com.remarkable.eink.metrics \
+               com.remarkable.inkpad com.remarkable.marginnotes; do
+    check "shipped precompiled code accepted for $package" \
+        dexopt_uses_shipped_code "$package"
+done
+# Compare numerically: the provider hands back whatever string was stored,
+# and "0" and "0.0" are both off. A textual match failed on a device whose
+# scales were genuinely zero.
+is_zero() { awk -v value="${1:-}" 'BEGIN { exit !(value + 0 == 0 && value != "") }'; }
+check 'window animations disabled' is_zero "$window_scale"
+check 'transition animations disabled' is_zero "$transition_scale"
+check 'animator-driven animations disabled' is_zero "$animator_scale"
+check 'monochrome palette resolves pure-black accents' contains "$resolved_accent" \
+    'ff000000'
+check 'stale dynamic-color neutral overlay retired' not_contains "$overlay_state" \
+    '[x] com.android.systemui:neutral'
+check 'stale dynamic-color accent overlay retired' not_contains "$overlay_state" \
+    '[x] com.android.systemui:accent'
+check 'settings-defaults overlay enabled' contains "$overlay_state" \
+    '[x] com.remarkable.eink.settingsprovider'
+check 'SystemUI dynamic-color-off overlay enabled' contains "$overlay_state" \
+    '[x] com.remarkable.eink.systemui'
+check 'paged e-ink home screen resolves as HOME' contains "$home_activity" \
+    'com.remarkable.inklauncher/'
+check 'SurfaceFlinger background blur disabled' equals "$blur_support" 0
+check 'SurfaceFlinger touch-rate boost timer enabled' equals "$touch_timer_ms" 500
+check 'SurfaceFlinger idle-rate decay timer enabled' equals "$idle_timer_ms" 500
+check 'SurfaceFlinger scheduler constructed its touch timer' contains \
+    "$surface_flinger" 'Touch timer: 500 ms'
+check 'SurfaceFlinger recognizes the 15 Hz e-ink mode' contains \
+    "$surface_flinger" 'refreshRate=15.00 Hz'
+check 'SurfaceFlinger recognizes the 30 Hz interactive mode' contains \
+    "$surface_flinger" 'refreshRate=30.00 Hz'
+check 'SurfaceFlinger recognizes the platform idle timer' contains \
+    "$surface_flinger" 'idleTimer=500 ms (platform)'
+check 'low-RAM device profile enabled' equals "$low_ram" true
+check 'HWUI foreground GPU cache capped at 64 MiB' equals \
+    "$hwui_cache_foreground" 64
+check 'HWUI hidden GPU cache capped at 16 MiB' equals \
+    "$hwui_cache_background" 16
+check 'live task-snapshot cache capped at three' equals \
+    "$task_snapshot_entries" 3
+check 'Recents snapshots use the 16-bit capture path' contains \
+    "$task_snapshot_format" true
+check 'Launcher snapshot preloading disabled' contains \
+    "$task_snapshot_preload" false
+check 'low-memory killer is running' equals "$lmkd_service" running
+check 'container memory guard enters at 90 percent' equals "$lmkd_guard_enter" 90
+check 'container memory guard recovers at 85 percent' equals "$lmkd_guard_recover" 85
+check 'container memory guard limits successful kills to one per second' equals \
+    "$lmkd_guard_interval" 1000
+check 'container memory guard backs failed kills off to eight seconds' equals \
+    "$lmkd_guard_backoff" 8000
+check 'container memory guard samples at no more than ten hertz' equals \
+    "$lmkd_guard_sample" 100
+check 'frontlight backlight node present' contains "$frontlight_max" 2047
+check 'frontlight lights HAL registered' not_contains "$lights_hal" 0
+check 'functional power HAL registered' not_contains "$power_hal" 0
+check 'E-Ink Center installed' not_contains "$eink_center" 0
+check 'E-Ink Center per-app profile editor installed' contains \
+    "$eink_center_package" 'versionCode=112'
+check 'E-Ink Center can attach its system overlay' contains \
+    "$eink_center_package" 'android.permission.SYSTEM_APPLICATION_OVERLAY: granted=true'
+check 'E-Ink Center is a persistent system controller' contains \
+    "$eink_center_package" 'PERSISTENT'
+check 'all host-control apps have private identities and exact granted roles' \
+    /usr/lib/remarkable-android/check-host-app-auth
+check 'Margin Notes pen-refresh arbitration installed' contains \
+    "$margin_notes_package" 'versionCode=45'
+check 'SystemUI pen-refresh navbar installed' contains \
+    "$system_ui_package" 'versionCode=50'
+check 'Launcher3 pen-refresh taskbar installed' contains \
+    "$launcher_package" 'versionCode=39'
+check 'SystemUI pen-refresh layout overlay installed' contains \
+    "$systemui_overlay_package" 'versionCode=40'
+check 'private Android Ethernet bridge icon excluded' contains \
+    "$status_bar_icon_exclusions" ethernet
+check 'Launcher3 eight-button layout overlay installed' contains \
+    "$launcher_overlay_package" 'versionCode=37'
+check 'framework task-snapshot overlay installed' contains \
+    "$framework_overlay_package" 'versionCode=36'
+check 'universal fast-ink navbar state is published' zero_or_one \
+    "$fast_ink_state"
+check 'pen-refresh navbar state is published' zero_or_one \
+    "$pen_refresh_state"
+check 'host pen-refresh authority is published' zero_or_one \
+    "$host_pen_refresh_state"
+check 'predictive ink daemon supports owner lease renewal' \
+    unit_executable_contains rm-inkd.service 'ink.renew'
+check 'predictive ink daemon supports pen-refresh arbitration' \
+    unit_executable_contains rm-inkd.service 'ink.penRefresh'
+check 'display daemon supports input-driven pen refresh' \
+    unit_executable_contains rm-android-displayd.service 'pen refresh input'
+check 'dual-boot-aware power menu resolves' not_contains "$power_menu" 0
+check 'frame broker socket exists' test -S /run/remarkable-android-guest/frame.sock
+check 'canonical snapshot socket exists' test -S /run/remarkable-android-guest/display-snapshot.sock
+check 'control broker socket exists' test -S /run/remarkable-android-guest/control.sock
+check 'ink broker socket exists' test -S /run/remarkable-android-guest/ink-control.sock
+check 'sleep blocker bridge socket exists' test -S \
+    /run/remarkable-android-guest/sleep-control.sock
+check 'sleep bridge was armed before container start' test -f \
+    /run/remarkable-android-guest/sleep-bridge-enabled
+check 'sleep coordinator publishes state' test -r \
+    /run/remarkable-android/sleep-state.json
+sleep_state="$(cat /run/remarkable-android/sleep-state.json 2>/dev/null || true)"
+check 'sleep coordinator can resolve the target panel state' not_contains \
+    "$sleep_state" '"detail":"panel-state-unavailable"'
+check 'sleep coordinator observes both Hall switches' contains "$sleep_state" \
+    '"hallConnected":true'
+check 'active screen keeps suspend fail-closed' contains "$sleep_state" \
+    '"wakeLockHeld":true'
+check 'sleep coordinator reports all host wake locks' contains "$sleep_state" \
+    '"activeWakeLocks":['
+check 'sleep coordinator identifies unaccounted wake locks' contains "$sleep_state" \
+    '"unexpectedWakeLocks":['
+check 'sleep coordinator reports NetworkManager wake-lock bridging' contains \
+    "$sleep_state" '"networkManagerWakeLockReleases":'
+check 'sleep coordinator reports RTC-only network retention' contains \
+    "$sleep_state" '"backgroundRtcRetained":'
+check 'sleep coordinator reports resume-probe delivery' contains \
+    "$sleep_state" '"resumeProbeWrites":'
+check 'Wi-Fi handoff positively assigns the PHY to Android' equals \
+    "$(cat /run/remarkable-android/wifi-owner 2>/dev/null || true)" guest
+check 'Wi-Fi handoff records the active cfg80211 generation' grep -Eq \
+    '^[0-9]+$' /run/remarkable-android/wifi-generation
+check 'deep Doze leaves phone-scale inactive delay behind' equals \
+    "$idle_inactive_ms" 60000
+check 'deep Doze leaves phone-scale idle-pending delay behind' equals \
+    "$idle_after_inactive_ms" 60000
+check 'idle policy state agrees with DeviceConfig' sh -c \
+    "grep -Fxq 'inactive_ms=60000' /run/remarkable-android/android-idle-policy &&
+     grep -Fxq 'idle_after_inactive_ms=60000' /run/remarkable-android/android-idle-policy"
+check 'display performance metrics published' test -r /run/remarkable-android/display-metrics.json
+metrics="$(cat /run/remarkable-android/display-metrics.json 2>/dev/null || true)"
+check 'display metrics schema is current' contains "$metrics" '"schemaVersion":13'
+check 'display metrics expose cleanup actuator comparison' contains "$metrics" \
+    '"cleanupMethods":'
+check 'display metrics expose system-strip waveform accounting' contains "$metrics" \
+    '"panelRegions":'
+check 'display metrics expose reader cleanup state' contains "$metrics" \
+    '"readerRefresh":'
+# Direct-path health must be present and, on a healthy device, clean: a stuck
+# exporter is exactly what these count.
+check 'direct transport is not quarantined' contains "$metrics" '"directQuarantined":0'
+check 'retained system bar policy is reported' sh -c \
+    'runc exec rm-android /system/bin/dumpsys SurfaceFlinger 2>/dev/null |
+        grep -q "retainedBars enabled="'
+check 'display metrics identify frame protocol v3' contains "$metrics" '"frameProtocolVersion":3'
+check 'display metrics identify commit-aware ink protocol v3' contains "$metrics" \
+    '"inkProtocolVersion":3'
+check 'display metrics expose rolling pen latency' contains "$metrics" '"recentP95"'
+check 'display metrics expose universal ink reconciliation' contains "$metrics" \
+    '"automaticMatches":'
+check 'display metrics separate DMA-BUF ownership from panel submission' contains \
+    "$metrics" '"packetToAckNs":'
+check 'display metrics expose post-acknowledgement panel work' contains \
+    "$metrics" '"postAckNs":'
+check 'display metrics expose metadata-only stale drops' contains \
+    "$metrics" '"metadataDropped":'
+check 'display metrics expose deferred implicit GPU fences' contains \
+    "$metrics" '"fenceDeferred":'
+check 'display metrics expose the bounded latest panel queue' contains \
+    "$metrics" '"panelQueue":{"executing":'
+check 'display metrics expose interaction cancellation and admission waits' contains \
+    "$metrics" '"admissionLockWaitNs":'
+check 'display metrics expose interaction-driven motion mode' contains \
+    "$metrics" '"motion":{"active":'
+check 'display metrics expose motion repaint requests' contains \
+    "$metrics" '"repaintRequests":'
+check 'display metrics expose touch-driven motion entries' contains \
+    "$metrics" '"touchEntries":'
+check 'display metrics expose absorbed motion repairs' contains \
+    "$metrics" '"absorbedRepairs":'
+check 'display metrics expose terminal motion quality passes' contains \
+    "$metrics" '"qualitySettles":'
+check 'display metrics expose ghost-debt-gated motion flashes' contains \
+    "$metrics" '"ghostDebtFlashes":'
+check 'display metrics expose the motion ghost-debt threshold' contains \
+    "$metrics" '"ghostDebtThresholdPixels":'
+check 'display metrics expose non-flashing exact repairs' contains \
+    "$metrics" '"exactRepairs":'
+check 'HWC negotiated non-flashing exact repairs' contains \
+    "$surface_flinger" 'exactCapable=yes'
+check 'display metrics observed real frames' not_contains "$metrics" '"received":0'
+check 'CPU frequency policy is available to bounded power hints' test -r \
+    /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq
+
+if ! grep -Fq '"screen":"on"' /run/remarkable-android/sleep-state.json; then
+    echo 'INCONCLUSIVE  Android entered standby during the smoke test; repeat while awake' >&2
+    exit 2
+fi
+if (( failures != 0 )); then
+    echo "$failures smoke-test check(s) failed; do not declare this persistent Android boot healthy." >&2
+    exit 1
+fi
+echo 'All non-destructive first-boot checks passed; Android remains selected and stock remains the vendor fallback.'

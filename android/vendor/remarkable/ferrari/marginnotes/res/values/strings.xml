@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_label">Margin Notes</string>
+    <string name="manager_title">Margin notes</string>
+    <string name="manager_help">The newest annotated screen from each app is shown first. Open an app to browse all of its saved pages.</string>
+    <string name="manager_empty">No app notebooks yet.</string>
+    <string name="open_book">Open %1$s notes in InkPad</string>
+    <plurals name="note_pages">
+        <item quantity="one">%d note</item>
+        <item quantity="other">%d notes</item>
+    </plurals>
+    <plurals name="notes_for_app">
+        <item quantity="one">%1$d saved screen from %2$s</item>
+        <item quantity="other">%1$d saved screens from %2$s — newest first</item>
+    </plurals>
+    <string name="no_saved_pages">No written pages in this notebook.</string>
+    <string name="note_page">Page %1$d</string>
+    <string name="note_page_title">%1$s · page %2$d/%3$d</string>
+    <string name="saved_note">Saved note</string>
+    <string name="tile_view">Tiles</string>
+    <string name="list_view">List</string>
+    <string name="show_background">Show background</string>
+    <string name="hide_background">Hide background</string>
+    <string name="note_background_help">The captured app screen is stored with this page. Hide it to inspect the ink alone.</string>
+    <string name="edit_in_inkpad">Edit</string>
+    <string name="notification_channel">Margin notes</string>
+    <string name="notification_active">Annotating %1$s</string>
+    <string name="close">Close</string>
+    <string name="previous">Previous</string>
+    <string name="next">Next</string>
+    <string name="add_page">New page</string>
+    <string name="undo">Undo</string>
+    <string name="erase">Erase</string>
+    <string name="draw">Pen</string>
+    <string name="page_label">%1$s · %2$d/%3$d</string>
+    <string name="saved">Saved ✓</string>
+</resources>

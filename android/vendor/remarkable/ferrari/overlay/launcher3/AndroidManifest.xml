@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Enabled immutably by product/overlay/config/config.xml. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.eink.launcher3"
+    android:versionCode="37"
+    android:versionName="37">
+    <application android:hasCode="false" />
+    <overlay android:targetPackage="com.android.launcher3"
+        android:priority="10"
+        android:isStatic="false" />
+</manifest>

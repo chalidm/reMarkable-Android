@@ -1,0 +1,181 @@
+diff --git a/src/quill.h b/src/quill.h
+--- a/src/quill.h
++++ b/src/quill.h
+@@ -57,6 +57,12 @@
+ unsigned long quill_swap_color(int x, int y, int w, int h);
+ unsigned long quill_swap_color_full(int x, int y, int w, int h);
+ 
++// Disable the pinned ACEP backend's delayed automatic PMode transition. The
++// display stack continues to submit explicit waveform modes; this only stops
++// the vendor timer which otherwise re-drives settled colour after inactivity.
++// Returns zero when the active backend and timer layout were verified.
++int quill_disable_auto_pmode(void);
++
+ void quill_process_events(void);
+ 
+ #ifdef __cplusplus
+diff --git a/src/quill_c.cpp b/src/quill_c.cpp
+--- a/src/quill_c.cpp
++++ b/src/quill_c.cpp
+@@ -82,9 +82,11 @@
+                                  framebuffer.height, &clipped))
+         return 0;
+ 
+-    return quill_vendor::swap(
++    const auto token = quill_vendor::swap(
+         QRect(clipped.x, clipped.y, clipped.width, clipped.height),
+         content_type, mode, full_refresh != 0);
++    quill_vendor::cancel_auto_pmode_timer();
++    return token;
+ }
+ 
+ unsigned long quill_swap(int x, int y, int width, int height, int mode,
+@@ -109,6 +111,11 @@
+                          QUILL_CONTENT_COLOR);
+ }
+ 
++int quill_disable_auto_pmode(void) {
++    std::lock_guard<std::mutex> lock(init_mutex);
++    return initialized ? quill_vendor::disable_auto_pmode() : 9;
++}
++
+ void quill_process_events(void) {
+     if (initialized && app)
+         QCoreApplication::processEvents(QEventLoop::AllEvents, 0);
+diff --git a/src/vendor_probe.h b/src/vendor_probe.h
+--- a/src/vendor_probe.h
++++ b/src/vendor_probe.h
+@@ -13,6 +13,13 @@
+     QImage::Format format = QImage::Format_Invalid;
+ };
+ 
++// Stop the delayed PMode timer on the pinned ACEP2 backend. This is guarded by
++// the live vtable, private-object RTTI, timer type, interval, and thread before
++// the private vendor layout is touched.
++int disable_auto_pmode();
++// Cancel a timer which the vendor swap just armed. This is a no-op until
++// disable_auto_pmode() has validated and enabled suppression.
++void cancel_auto_pmode_timer();
+ // Returns zero on success. The vendor owns the returned storage.
+ int initialize(FramebufferView *view);
+ unsigned long swap(const QRect &rect, int content_type, int mode, bool complete);
+diff --git a/src/vendor_probe.cpp b/src/vendor_probe.cpp
+--- a/src/vendor_probe.cpp
++++ b/src/vendor_probe.cpp
+@@ -14,6 +14,25 @@
+ #include <mutex>
+ #include <vector>
+ 
++#include <QThread>
++#include <QTimer>
++
++#include <string_view>
++#include <typeinfo>
++
++#if !defined(QUILL_ACEP2_PMODE_INVOKER_OFFSET) || !defined(QUILL_ACEP2_PMODE_TIMER_OFFSET)
++#error "Pass the ACEP2 PMode layout of the pinned panel library (config/stock)."
++#endif
++#define QUILL_STRINGIFY_VALUE(value) #value
++#define QUILL_STRINGIFY(value) QUILL_STRINGIFY_VALUE(value)
++// Leaves the layout this library was built for readable by the release audit,
++// so a shim built for one stock base cannot be packaged for another.
++extern const char quill_acep2_pmode_layout[];
++const char quill_acep2_pmode_layout[] __attribute__((used)) =
++    "quill-acep2-pmode-layout invoker="
++    QUILL_STRINGIFY(QUILL_ACEP2_PMODE_INVOKER_OFFSET)
++    " timer=" QUILL_STRINGIFY(QUILL_ACEP2_PMODE_TIMER_OFFSET);
++
+ namespace {
+ 
+ using Cleanup = void (*)(void *);
+@@ -38,6 +57,68 @@
+ std::atomic<ImageCtor> real_c2{nullptr};
+ thread_local bool resolving = false;
+ void *vendor_instance = nullptr;
++QTimer *auto_pmode_timer = nullptr;
++bool auto_pmode_disabled = false;
++
++QTimer *resolve_auto_pmode_timer() {
++    if (!vendor_instance) return nullptr;
++
++    // These offsets are private to one checksum-pinned ACEP2 implementation
++    // and move with the stock release: its constructor stores the
++    // Acep2_PModeInvoker pointer in EPFramebufferAcep2, and the invoker holds
++    // a 3000 ms QTimer. The build passes both offsets from the selected stock
++    // base (config/stock); there is deliberately no default. Known layouts:
++    // 3.27 invoker 0x108, 3.28.0.172 0xf0, 3.29.1.0 0x150; timer 0x58 in all.
++    // Do not dereference the invoker until the concrete vtable matches.
++    constexpr std::ptrdiff_t kPModeInvokerOffset = QUILL_ACEP2_PMODE_INVOKER_OFFSET;
++    constexpr std::ptrdiff_t kPModeTimerOffset = QUILL_ACEP2_PMODE_TIMER_OFFSET;
++    constexpr int kPModePollIntervalMs = 3000;
++    constexpr std::size_t kVtableHeaderEntries = 2;
++
++    dlerror();
++    auto acep2_vtable = reinterpret_cast<void **>(
++        dlsym(RTLD_DEFAULT, "_ZTV18EPFramebufferAcep2"));
++    const char *vtable_error = dlerror();
++    auto active_vtable = *reinterpret_cast<void ***>(vendor_instance);
++    if (!acep2_vtable || active_vtable != acep2_vtable + kVtableHeaderEntries) {
++        std::fprintf(stderr,
++                     "quill: ACEP2 PMode suppression unavailable: backend vtable mismatch: %s\n",
++                     vtable_error ? vtable_error : "active backend is not ACEP2");
++        return nullptr;
++    }
++
++    auto bytes = static_cast<unsigned char *>(vendor_instance);
++    void *invoker_storage = *reinterpret_cast<void **>(bytes + kPModeInvokerOffset);
++    if (!invoker_storage) {
++        std::fputs("quill: ACEP2 PMode suppression unavailable: invoker missing\n",
++                   stderr);
++        return nullptr;
++    }
++    auto invoker = reinterpret_cast<QObject *>(invoker_storage);
++    if (std::string_view(typeid(*invoker).name()) != "18Acep2_PModeInvoker") {
++        std::fprintf(stderr,
++                     "quill: ACEP2 PMode suppression unavailable: invoker RTTI is %s\n",
++                     typeid(*invoker).name());
++        return nullptr;
++    }
++
++    auto invoker_bytes = static_cast<unsigned char *>(invoker_storage);
++    auto timer = reinterpret_cast<QTimer *>(invoker_bytes + kPModeTimerOffset);
++    if (std::string_view(timer->metaObject()->className()) != "QTimer" ||
++        timer->interval() != kPModePollIntervalMs || timer->isSingleShot() ||
++        timer->thread() != QThread::currentThread()) {
++        std::fputs("quill: ACEP2 PMode suppression unavailable: timer guard mismatch\n",
++                   stderr);
++        return nullptr;
++    }
++    return timer;
++}
++
++void stop_auto_pmode_timer() {
++    if (auto_pmode_disabled && auto_pmode_timer != nullptr &&
++        auto_pmode_timer->isActive())
++        auto_pmode_timer->stop();
++}
+ 
+ ImageCtor resolve_ctor(const char *name, std::atomic<ImageCtor> &slot) {
+     ImageCtor cached = slot.load(std::memory_order_acquire);
+@@ -122,6 +203,21 @@
+ 
+ namespace quill_vendor {
+ 
++int disable_auto_pmode() {
++    if (!vendor_instance) return 11;
++    if (auto_pmode_disabled && auto_pmode_timer != nullptr) return 0;
++    auto_pmode_timer = resolve_auto_pmode_timer();
++    if (!auto_pmode_timer) return 12;
++    auto_pmode_disabled = true;
++    stop_auto_pmode_timer();
++    std::fputs("quill: ACEP2 delayed automatic PMode disabled\n", stderr);
++    return 0;
++}
++
++void cancel_auto_pmode_timer() {
++    stop_auto_pmode_timer();
++}
++
+ int initialize(FramebufferView *view) {
+     if (!view) return 7;
+     using Instance = void *(*)();

@@ -1,0 +1,19 @@
+android_app {
+    name: "InkLauncher",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    // The swipe-down-to-open-shade gesture calls
+    // StatusBarManager.expandNotificationsPanel(), which has no public-SDK
+    // equivalent. It is @TestApi, and product modules must declare an
+    // sdk_version, so build against the test stubs; at runtime the method is
+    // plain @UnsupportedAppUsage and stays callable.
+    sdk_version: "test_current",
+    // RecyclerView provides a stable fixed grid while framework drag-and-drop
+    // carries icons across the launcher's independently rendered pages.
+    static_libs: ["androidx.recyclerview_recyclerview"],
+    product_specific: true,
+    // Privileged so PackageManager keeps the home intent-filter priority;
+    // non-privileged apps have HOME priorities capped to zero.
+    privileged: true,
+}

@@ -1,0 +1,13 @@
+// LaunchLab: a display-pipeline probe that replays the rendering behaviour of
+// a third-party app launch (splash, skeleton, staggered content, spinner) as
+// isolated, individually-toggleable steps, logging every step and every
+// produced frame with wall-clock timestamps so host-side displayd journal
+// entries can be attributed to exact guest rendering actions. Installed with
+// `pm install` for lab use only; deliberately not part of the product image.
+android_app {
+    name: "LaunchLab",
+    srcs: ["src/**/*.java"],
+    manifest: "AndroidManifest.xml",
+    sdk_version: "",
+    platform_apis: true,
+}

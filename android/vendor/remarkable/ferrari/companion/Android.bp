@@ -1,0 +1,15 @@
+android_app {
+    name: "RemarkableAndroidCompanion",
+    // Only the published power/session entries; the retired controls/canvas
+    // are not clients of the restricted power-only app identity.
+    srcs: [
+        "src/com/remarkable/android/HostRpc.java",
+        "src/com/remarkable/android/PowerMenuActivity.java",
+        "src/com/remarkable/android/SwitchToStockActivity.java",
+    ],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    privileged: true,
+    platform_apis: true,
+}

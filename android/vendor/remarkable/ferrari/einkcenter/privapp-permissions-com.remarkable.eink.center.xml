@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="com.remarkable.eink.center">
+        <permission name="android.permission.PACKAGE_USAGE_STATS" />
+        <!-- Read the top of the task stack to learn the foreground app without
+             depending on the appop-gated usage-stats path. -->
+        <permission name="android.permission.REAL_GET_TASKS" />
+        <permission name="android.permission.MANAGE_ACTIVITY_TASKS" />
+        <!-- Self-grant the usage-stats appop so the fallback path works out of
+             the box instead of requiring a manual Settings visit. -->
+        <permission name="android.permission.MANAGE_APP_OPS_MODES" />
+        <!-- Retire the camera and gallery packages: this hardware has no
+             camera, so they can only fail, and they come from the pinned base
+             image which the overlay cannot delete from. -->
+        <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+    </privapp-permissions>
+</permissions>

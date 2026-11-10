@@ -1,0 +1,225 @@
+diff --git a/scripts/check-release.sh b/scripts/check-release.sh
+--- a/scripts/check-release.sh
++++ b/scripts/check-release.sh
+@@ -12,7 +12,7 @@
+ fi
+ 
+ if [ -f build/libquill.so ]; then
+-    required='quill_init quill_width quill_height quill_stride quill_format quill_buffer quill_swap_ex quill_swap quill_swap_mono_fast quill_swap_mono_quality quill_swap_color quill_swap_color_full quill_process_events'
++    required='quill_init quill_wait_idle quill_ghost_control_available quill_ghost_bleach_now quill_width quill_height quill_stride quill_format quill_buffer quill_swap_ex quill_swap quill_swap_mono_fast quill_swap_mono_quality quill_swap_color quill_swap_color_full quill_process_events'
+     exports=$(nm -D --defined-only build/libquill.so)
+     for symbol in $required; do
+         echo "$exports" | grep -Eq "[[:space:]]${symbol}$" || fail "missing export $symbol"
+diff --git a/src/quill.h b/src/quill.h
+--- a/src/quill.h
++++ b/src/quill.h
+@@ -22,6 +22,16 @@
+ #define QUILL_MODE_COLOR5  5  // color-capable
+ 
+ int quill_init(void);
++// Wait until every panel operation accepted before this call is complete.
++// Unlike the swap token, success is a physical queue-completion boundary.
++int quill_wait_idle(void);
++// Optional stock GhostControl capability. Availability requires both the named
++// enum value and an implementation on the active framebuffer backend; resolving
++// the base virtual alone is not sufficient.
++int quill_ghost_control_available(void);
++// Ask the stock panel engine for its named BleachNow cleanup operation.
++// Returns zero only when the request was delivered to the vendor instance.
++int quill_ghost_bleach_now(void);
+ int quill_width(void);
+ int quill_height(void);
+ int quill_stride(void);
+diff --git a/src/quill_c.cpp b/src/quill_c.cpp
+--- a/src/quill_c.cpp
++++ b/src/quill_c.cpp
+@@ -50,6 +50,21 @@
+     return 0;
+ }
+ 
++int quill_wait_idle(void) {
++    std::lock_guard<std::mutex> lock(init_mutex);
++    return initialized ? quill_vendor::wait_idle() : 9;
++}
++
++int quill_ghost_control_available(void) {
++    std::lock_guard<std::mutex> lock(init_mutex);
++    return initialized && quill_vendor::ghost_control_available() ? 1 : 0;
++}
++
++int quill_ghost_bleach_now(void) {
++    std::lock_guard<std::mutex> lock(init_mutex);
++    return initialized ? quill_vendor::ghost_bleach_now() : 9;
++}
++
+ int quill_width(void) { return initialized ? framebuffer.width : 0; }
+ int quill_height(void) { return initialized ? framebuffer.height : 0; }
+ int quill_stride(void) { return initialized ? int(framebuffer.stride) : 0; }
+diff --git a/src/vendor_probe.cpp b/src/vendor_probe.cpp
+--- a/src/vendor_probe.cpp
++++ b/src/vendor_probe.cpp
+@@ -1,11 +1,14 @@
+ #include "vendor_probe.h"
+ 
+ #include <QImage>
++#include <QMetaEnum>
++#include <QMetaObject>
+ #include <dlfcn.h>
+ 
+ #include <atomic>
+ #include <cerrno>
+ #include <climits>
++#include <cstddef>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <mutex>
+@@ -216,4 +219,135 @@
+     return 0;
+ }
+ 
++int wait_idle() {
++    if (!vendor_instance) return 8;
++    // C++ symbols do not encode a return type. Stock only exposes this method
++    // as a blocking queue barrier, and callers do not consume a result, so bind
++    // it as void. Treating the return register as an int would turn an
++    // otherwise successful void call into a random failure on AArch64.
++    using Sync = void (*)(void *);
++    static Sync function = [] {
++        dlerror();
++        auto resolved = reinterpret_cast<Sync>(
++            dlsym(RTLD_DEFAULT, "_ZN19EPFramebufferSwtcon4syncEv"));
++        const char *error = dlerror();
++        if (!resolved)
++            std::fprintf(stderr, "quill: EPFramebufferSwtcon::sync unavailable: %s\n",
++                         error ? error : "unknown error");
++        return resolved;
++    }();
++    if (!function) return 8;
++    function(vendor_instance);
++    return 0;
++}
++
++namespace {
++
++using GhostControl = void (*)(void *, int);
++
++struct GhostControlEntry {
++    GhostControl function{};
++    int bleach_now{-1};
++};
++
++const GhostControlEntry &ghost_control_entry() {
++    static const GhostControlEntry entry = [] {
++        GhostControlEntry resolved{};
++        dlerror();
++        void *base_function = dlsym(
++            RTLD_DEFAULT,
++            "_ZN13EPFramebuffer12ghostControlENS_16GhostControlModeE");
++        const char *function_error = dlerror();
++        if (!base_function) {
++            std::fprintf(stderr, "quill: EPFramebuffer::ghostControl unavailable: %s\n",
++                         function_error ? function_error : "unknown error");
++            return resolved;
++        }
++
++        // ghostControl is virtual. Calling the base symbol returned by dlsym
++        // bypasses the active backend's override; on the pinned Paper Pro
++        // library the base implementation explicitly rejects BleachNow while
++        // EPFramebufferAcep2 implements it. Locate the method's stable slot in
++        // the exported base vtable, then dispatch that slot through the live
++        // instance. A backend which inherits the rejecting base method is not
++        // considered capable and will use displayd's one-shot color-full
++        // fallback instead.
++        dlerror();
++        auto base_vtable = reinterpret_cast<void **>(dlsym(
++            RTLD_DEFAULT, "_ZTV13EPFramebuffer"));
++        const char *vtable_error = dlerror();
++        if (!base_vtable) {
++            std::fprintf(stderr, "quill: EPFramebuffer vtable unavailable: %s\n",
++                         vtable_error ? vtable_error : "unknown error");
++            return resolved;
++        }
++        constexpr std::size_t kVtableHeaderEntries = 2;
++        constexpr std::size_t kMaximumVtableEntries = 32;
++        std::size_t method_index = kMaximumVtableEntries;
++        for (std::size_t index = kVtableHeaderEntries;
++             index < kMaximumVtableEntries; ++index) {
++            if (base_vtable[index] == base_function) {
++                method_index = index - kVtableHeaderEntries;
++                break;
++            }
++        }
++        if (method_index == kMaximumVtableEntries || !vendor_instance) {
++            std::fputs("quill: EPFramebuffer::ghostControl vtable slot unavailable\n",
++                       stderr);
++            return resolved;
++        }
++        auto instance_vtable = *reinterpret_cast<void ***>(vendor_instance);
++        void *backend_function = instance_vtable == nullptr
++            ? nullptr : instance_vtable[method_index];
++        if (!backend_function || backend_function == base_function) {
++            std::fputs("quill: active framebuffer backend has no BleachNow override\n",
++                       stderr);
++            return resolved;
++        }
++        resolved.function = reinterpret_cast<GhostControl>(backend_function);
++
++        dlerror();
++        auto meta_object = reinterpret_cast<const QMetaObject *>(dlsym(
++            RTLD_DEFAULT, "_ZN13EPFramebuffer16staticMetaObjectE"));
++        const char *meta_error = dlerror();
++        if (!meta_object) {
++            std::fprintf(stderr, "quill: EPFramebuffer::staticMetaObject unavailable: %s\n",
++                         meta_error ? meta_error : "unknown error");
++            resolved.function = nullptr;
++            return resolved;
++        }
++
++        const int enum_index = meta_object->indexOfEnumerator("GhostControlMode");
++        if (enum_index < 0) {
++            std::fputs("quill: GhostControlMode metadata unavailable\n", stderr);
++            resolved.function = nullptr;
++            return resolved;
++        }
++        bool ok = false;
++        resolved.bleach_now = meta_object->enumerator(enum_index).keyToValue(
++            "BleachNow", &ok);
++        if (!ok) {
++            std::fputs("quill: GhostControlMode::BleachNow unavailable\n", stderr);
++            resolved.function = nullptr;
++            resolved.bleach_now = -1;
++        }
++        return resolved;
++    }();
++    return entry;
++}
++
++} // namespace
++
++bool ghost_control_available() {
++    const auto &entry = ghost_control_entry();
++    return vendor_instance && entry.function && entry.bleach_now >= 0;
++}
++
++int ghost_bleach_now() {
++    const auto &entry = ghost_control_entry();
++    if (!vendor_instance || !entry.function || entry.bleach_now < 0) return 10;
++    entry.function(vendor_instance, entry.bleach_now);
++    return 0;
++}
++
+ } // namespace quill_vendor
+diff --git a/src/vendor_probe.h b/src/vendor_probe.h
+--- a/src/vendor_probe.h
++++ b/src/vendor_probe.h
+@@ -16,5 +16,10 @@
+ // Returns zero on success. The vendor owns the returned storage.
+ int initialize(FramebufferView *view);
+ unsigned long swap(const QRect &rect, int content_type, int mode, bool complete);
++// Wait for every operation already accepted by the Swtcon panel queue. This is
++// non-terminal and may be followed by another swap.
++int wait_idle();
++bool ghost_control_available();
++int ghost_bleach_now();
+ 
+ } // namespace quill_vendor

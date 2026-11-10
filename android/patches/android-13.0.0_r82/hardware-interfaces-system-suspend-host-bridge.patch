@@ -1,0 +1,273 @@
+diff --git a/suspend/1.0/default/SystemSuspend.cpp b/suspend/1.0/default/SystemSuspend.cpp
+index 5374ea9..ad2bcf1 100644
+--- a/suspend/1.0/default/SystemSuspend.cpp
++++ b/suspend/1.0/default/SystemSuspend.cpp
+@@ -24,10 +24,16 @@
+ #include <android-base/strings.h>
+ #include <android/binder_manager.h>
+ #include <fcntl.h>
++#include <poll.h>
++#include <sys/inotify.h>
++#include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <sys/un.h>
++#include <unistd.h>
+ 
+ #include <chrono>
++#include <cstring>
+ #include <string>
+ #include <thread>
+ using namespace std::chrono_literals;
+@@ -62,6 +68,12 @@ static constexpr char kUnknownWakeup[] = "unknown";
+ // in rootdir/init.zygote32.rc, rootdir/init.zygote64.rc, and
+ // rootdir/init.zygote64_32.rc
+ static constexpr char kZygoteKernelWakelock[] = "zygote_kwl";
++static constexpr char kHostSleepSocket[] = "/dev/remarkable/sleep-control.sock";
++static constexpr char kHostSleepMarker[] = "/dev/remarkable/sleep-bridge-enabled";
++static constexpr char kHostSleepProtocol[] = "rm-sleep-v1 blockers ";
++static constexpr char kHostRuntimeDirectory[] = "/dev/remarkable";
++static constexpr char kHostResumeProbe[] = "sleep-resume-probe";
++static constexpr auto kHostSleepHeartbeat = 2s;
+ 
+ // This function assumes that data in fd is small enough that it can be read in one go.
+ // We use this function instead of the ones available in libbase because it doesn't block
+@@ -162,6 +174,97 @@ SystemSuspend::SystemSuspend(unique_fd wakeupCountFd, unique_fd stateFd, unique_
+     if (mWakeUnlockFd < 0) {
+         PLOG(ERROR) << "error opening " << kSysPowerWakeUnlock;
+     }
++
++    startHostSleepBridge();
++}
++
++void SystemSuspend::publishHostSuspendCounter() {
++    if (!mHostBridgeEnabled) return;
++    // Counter edges and the periodic lease use separate datagram sockets.
++    // Serialize the snapshot and send so an older heartbeat can never arrive
++    // after the synchronous edge that superseded it.
++    std::lock_guard publishLock(mHostPublishLock);
++
++    const std::string message =
++        std::string(kHostSleepProtocol) + std::to_string(mHostSuspendCounter.load());
++    unique_fd socketFd(socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
++    if (socketFd < 0) return;
++
++    sockaddr_un address{};
++    address.sun_family = AF_UNIX;
++    static_assert(sizeof(kHostSleepSocket) <= sizeof(address.sun_path));
++    memcpy(address.sun_path, kHostSleepSocket, sizeof(kHostSleepSocket));
++    // Best effort by design. sleepd retains its host wake lock until it has a
++    // fresh, valid heartbeat, so losing a datagram can only prevent suspend.
++    TEMP_FAILURE_RETRY(sendto(socketFd, message.data(), message.size(), MSG_NOSIGNAL,
++                              reinterpret_cast<const sockaddr*>(&address), sizeof(address)));
++}
++
++void SystemSuspend::startHostSleepBridge() {
++    // sleepd's unit creates this marker before systemd may start the container,
++    // avoiding a Type=simple race with the daemon binding its socket. Keeping
++    // the generic AOSP behaviour elsewhere also leaves upstream tests alone.
++    mHostBridgeEnabled = mUseSuspendCounter && access(kHostSleepMarker, F_OK) == 0;
++    if (!mHostBridgeEnabled) return;
++
++    // The counter is initialized to zero and no caller can reach this object
++    // before construction finishes. Avoid reading the lock-guarded member
++    // outside mAutosuspendLock merely to copy that known initial value.
++    mHostSuspendCounter.store(0);
++    publishHostSuspendCounter();
++    mHostBridgeThread = std::thread([this] {
++        std::unique_lock lock(mHostBridgeLock);
++        while (!mHostBridgeStop.load()) {
++            mHostBridgeCondVar.wait_for(lock, kHostSleepHeartbeat,
++                                        [this] { return mHostBridgeStop.load(); });
++            if (!mHostBridgeStop.load()) publishHostSuspendCounter();
++        }
++    });
++    mHostProbeFd.reset(inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
++    if (mHostProbeFd >= 0 &&
++        inotify_add_watch(mHostProbeFd, kHostRuntimeDirectory,
++                          IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE) >= 0) {
++        mHostProbeThread = std::thread([this] {
++            alignas(inotify_event) char events[4096];
++            while (!mHostBridgeStop.load()) {
++                pollfd descriptor{mHostProbeFd.get(), POLLIN, 0};
++                const int ready = TEMP_FAILURE_RETRY(poll(&descriptor, 1, 250));
++                if (ready <= 0 || (descriptor.revents & POLLIN) == 0) continue;
++                const ssize_t count = TEMP_FAILURE_RETRY(read(mHostProbeFd, events, sizeof(events)));
++                if (count <= 0) continue;
++                bool publish = false;
++                for (size_t offset = 0; offset < static_cast<size_t>(count);) {
++                    const auto* event = reinterpret_cast<const inotify_event*>(events + offset);
++                    if ((event->mask & IN_Q_OVERFLOW) != 0 ||
++                        (event->len != 0 && strcmp(event->name, kHostResumeProbe) == 0)) {
++                        publish = true;
++                    }
++                    offset += sizeof(inotify_event) + event->len;
++                }
++                if (publish) {
++                    publishHostSuspendCounter();
++                    LOG(INFO) << "republished suspend blockers for host resume probe";
++                }
++            }
++        });
++    } else {
++        mHostProbeFd.reset();
++        PLOG(WARNING) << "host resume-probe observer unavailable; heartbeat remains active";
++    }
++    LOG(INFO) << "reMarkable host suspend-blocker bridge enabled";
++}
++
++void SystemSuspend::stopHostSleepBridge() {
++    if (!mHostBridgeEnabled) return;
++    // A clean service teardown should revoke a previously published zero
++    // immediately. Crashes are still covered by sleepd's heartbeat timeout.
++    mHostSuspendCounter.store(1);
++    publishHostSuspendCounter();
++    mHostBridgeStop.store(true);
++    mHostBridgeCondVar.notify_all();
++    if (mHostBridgeThread.joinable()) mHostBridgeThread.join();
++    if (mHostProbeThread.joinable()) mHostProbeThread.join();
++    mHostProbeFd.reset();
+ }
+ 
+ bool SystemSuspend::enableAutosuspend(const sp<IBinder>& token) {
+@@ -224,6 +327,8 @@ bool SystemSuspend::hasAliveAutosuspendTokenLocked() {
+ }
+ 
+ SystemSuspend::~SystemSuspend(void) {
++    stopHostSleepBridge();
++
+     auto tokensLock = std::lock_guard(mAutosuspendClientTokensLock);
+     auto autosuspendLock = std::unique_lock(mAutosuspendLock);
+ 
+@@ -237,6 +342,13 @@ SystemSuspend::~SystemSuspend(void) {
+ }
+ 
+ bool SystemSuspend::forceSuspend() {
++    if (mHostBridgeEnabled) {
++        // There is deliberately no host protocol that bypasses Android's
++        // blockers. Reporting success for a write to redroid's private sysfs
++        // would be misleading while leaving the tablet fully awake.
++        LOG(WARNING) << "forceSuspend is unavailable through the reMarkable host bridge";
++        return false;
++    }
+     //  We are forcing the system to suspend. This particular call ignores all
+     //  existing wakelocks (full or partial). It does not cancel the wakelocks
+     //  or reset mSuspendCounter, it just ignores them.  When the system
+@@ -253,27 +365,41 @@ bool SystemSuspend::forceSuspend() {
+ }
+ 
+ void SystemSuspend::incSuspendCounter(const string& name) {
+-    auto l = std::lock_guard(mAutosuspendLock);
+-    if (mUseSuspendCounter) {
+-        mSuspendCounter++;
+-    } else {
+-        if (!WriteStringToFd(name, mWakeLockFd)) {
+-            PLOG(ERROR) << "error writing " << name << " to " << kSysPowerWakeLock;
++    bool publish = false;
++    {
++        auto l = std::lock_guard(mAutosuspendLock);
++        if (mUseSuspendCounter) {
++            mSuspendCounter++;
++            mHostSuspendCounter.store(mSuspendCounter);
++            // Wake the bridged autosuspend loop if it was parked at zero.
++            mAutosuspendCondVar.notify_all();
++            publish = mHostBridgeEnabled;
++        } else {
++            if (!WriteStringToFd(name, mWakeLockFd)) {
++                PLOG(ERROR) << "error writing " << name << " to " << kSysPowerWakeLock;
++            }
+         }
+     }
++    if (publish) publishHostSuspendCounter();
+ }
+ 
+ void SystemSuspend::decSuspendCounter(const string& name) {
+-    auto l = std::lock_guard(mAutosuspendLock);
+-    if (mUseSuspendCounter) {
+-        if (--mSuspendCounter == 0) {
+-            mAutosuspendCondVar.notify_one();
+-        }
+-    } else {
+-        if (!WriteStringToFd(name, mWakeUnlockFd)) {
+-            PLOG(ERROR) << "error writing " << name << " to " << kSysPowerWakeUnlock;
++    bool publish = false;
++    {
++        auto l = std::lock_guard(mAutosuspendLock);
++        if (mUseSuspendCounter) {
++            if (--mSuspendCounter == 0) {
++                mAutosuspendCondVar.notify_one();
++            }
++            mHostSuspendCounter.store(mSuspendCounter);
++            publish = mHostBridgeEnabled;
++        } else {
++            if (!WriteStringToFd(name, mWakeUnlockFd)) {
++                PLOG(ERROR) << "error writing " << name << " to " << kSysPowerWakeUnlock;
++            }
+         }
+     }
++    if (publish) publishHostSuspendCounter();
+ }
+ 
+ unique_fd SystemSuspend::reopenFileUsingFd(const int fd, const int permission) {
+@@ -336,6 +462,17 @@ void SystemSuspend::initAutosuspendLocked() {
+                 });
+ 
+                 if (!mAutosuspendEnabled) continue;
++                if (mHostBridgeEnabled) {
++                    // The host owns the real tablet suspend. Keep this thread
++                    // asleep until Android acquires another blocker instead of
++                    // writing to redroid's private /sys/power/state or spinning.
++                    mAutosuspendCondVar.wait(
++                        autosuspendLock, [this]() REQUIRES(mAutosuspendLock) {
++                            return mSuspendCounter != 0 || !mAutosuspendEnabled;
++                        });
++                    shouldSleep = false;
++                    continue;
++                }
+                 autosuspendLock.unlock();
+             }
+ 
+diff --git a/suspend/1.0/default/SystemSuspend.h b/suspend/1.0/default/SystemSuspend.h
+index a3f9a00..d461760 100644
+--- a/suspend/1.0/default/SystemSuspend.h
++++ b/suspend/1.0/default/SystemSuspend.h
+@@ -27,6 +27,7 @@
+ #include <condition_variable>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ 
+ #include "SuspendControlService.h"
+ #include "WakeLockEntryList.h"
+@@ -112,10 +113,31 @@ class SystemSuspend : public RefBase {
+     void checkAutosuspendClientsLivenessLocked()
+         EXCLUSIVE_LOCKS_REQUIRED(mAutosuspendClientTokensLock);
+     bool hasAliveAutosuspendTokenLocked() EXCLUSIVE_LOCKS_REQUIRED(mAutosuspendClientTokensLock);
++    void publishHostSuspendCounter();
++    void startHostSleepBridge();
++    void stopHostSleepBridge();
+ 
+     std::condition_variable mAutosuspendCondVar GUARDED_BY(mAutosuspendLock);
+     uint32_t mSuspendCounter GUARDED_BY(mAutosuspendLock);
+ 
++    // redroid's /sys/power/state is private to the container, so its normal
++    // autosuspend write cannot suspend the tablet. On reMarkable hosts, mirror
++    // the aggregate native suspend-blocker count to a host coordinator instead.
++    // The periodic publication is a lease: a dead guest makes the host fail
++    // closed rather than continuing with a stale zero-blocker value.
++    std::atomic<uint32_t> mHostSuspendCounter{0};
++    std::atomic<bool> mHostBridgeStop{false};
++    bool mHostBridgeEnabled{false};
++    std::mutex mHostPublishLock;
++    std::mutex mHostBridgeLock;
++    std::condition_variable mHostBridgeCondVar;
++    std::thread mHostBridgeThread;
++    // The host writes an atomic probe after whole-machine resume. Directory
++    // inotify survives the file replacement and prompts an immediate lease;
++    // the two-second heartbeat remains the fail-closed fallback.
++    unique_fd mHostProbeFd;
++    std::thread mHostProbeThread;
++
+     std::vector<sp<IBinder>> mAutosuspendClientTokens GUARDED_BY(mAutosuspendClientTokensLock);
+     std::atomic<bool> mAutosuspendEnabled GUARDED_BY(mAutosuspendLock){false};
+     std::atomic<bool> mAutosuspendThreadCreated GUARDED_BY(mAutosuspendLock){false};

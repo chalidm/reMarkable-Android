@@ -1,0 +1,12 @@
+# Shadows the base image's IWifi service declaration. The reDroid build of
+# android.hardware.wifi@1.0-service links the fallback legacy HAL (no
+# BOARD_WLAN_DEVICE), which cannot manage a real chip; with its vintf
+# fragment also shadowed to an empty manifest, WifiNative treats the vendor
+# HAL as unsupported and drives wificond + wpa_supplicant directly over
+# nl80211, which is exactly right for this always-present STA radio.
+service vendor.wifi_hal_legacy /vendor/bin/hw/android.hardware.wifi@1.0-service
+    class hal
+    user wifi
+    group wifi gps
+    disabled
+    oneshot

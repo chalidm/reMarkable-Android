@@ -1,0 +1,318 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QSTileHost.java b/packages/SystemUI/src/com/android/systemui/qs/QSTileHost.java
+index 0ead9797..80a24adc 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QSTileHost.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QSTileHost.java
+@@ -617,19 +617,18 @@ public class QSTileHost implements QSHost, Tunable, PluginListener<QSFactory>, P
+             }
+         }
+ 
+-        if (!tiles.contains("internet")) {
++        // This Wi-Fi-only device restores AOSP's standalone Wi-Fi toggle.
++        // Migrate both the Android 13 default and any persisted Internet tile
++        // in place so preserved userdata gets the new control automatically.
++        // There is no cellular radio, so the legacy cell tile is discarded.
++        if (tiles.contains("internet")) {
+             if (tiles.contains("wifi")) {
+-                // Replace the WiFi with Internet, and remove the Cell
+-                tiles.set(tiles.indexOf("wifi"), "internet");
+-                tiles.remove("cell");
+-            } else if (tiles.contains("cell")) {
+-                // Replace the Cell with Internet
+-                tiles.set(tiles.indexOf("cell"), "internet");
++                tiles.remove("internet");
++            } else {
++                tiles.set(tiles.indexOf("internet"), "wifi");
+             }
+-        } else {
+-            tiles.remove("wifi");
+-            tiles.remove("cell");
+         }
++        tiles.remove("cell");
+         return tiles;
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tiles/InternetTile.java b/packages/SystemUI/src/com/android/systemui/qs/tiles/InternetTile.java
+index 75d01723..1536b14e 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tiles/InternetTile.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tiles/InternetTile.java
+@@ -66,10 +66,10 @@ import java.io.PrintWriter;
+ 
+ import javax.inject.Inject;
+ 
+-/** Quick settings tile: Internet **/
++/** Quick settings tile: direct Wi-Fi toggle for the Wi-Fi-only Paper Pro. */
+ public class InternetTile extends QSTileImpl<SignalState> {
+ 
+-    public static final String TILE_SPEC = "internet";
++    public static final String TILE_SPEC = "wifi";
+ 
+     private static final Intent WIFI_SETTINGS = new Intent(Settings.ACTION_WIFI_SETTINGS);
+     private static final int LAST_STATE_UNKNOWN = -1;
+@@ -113,9 +113,7 @@ public class InternetTile extends QSTileImpl<SignalState> {
+ 
+     @Override
+     public SignalState newTileState() {
+-        SignalState s = new SignalState();
+-        s.forceExpandIcon = true;
+-        return s;
++        return new SignalState();
+     }
+ 
+     @Override
+@@ -130,14 +128,22 @@ public class InternetTile extends QSTileImpl<SignalState> {
+ 
+     @Override
+     protected void handleClick(@Nullable View view) {
+-        mHandler.post(() -> mInternetDialogFactory.create(true,
+-                mAccessPointController.canConfigMobileData(),
+-                mAccessPointController.canConfigWifi(), view));
++        final WifiCallbackInfo info = new WifiCallbackInfo();
++        synchronized (mSignalCallback.mWifiInfo) {
++            mSignalCallback.mWifiInfo.copyTo(info);
++        }
++        final boolean enable = !info.mEnabled;
++        // Reflect the requested state immediately; the controller callback
++        // replaces this optimistic snapshot with hardware truth.
++        info.mEnabled = enable;
++        info.mIsTransient = enable;
++        refreshState(info);
++        mController.setWifiEnabled(enable);
+     }
+ 
+     @Override
+     public CharSequence getTileLabel() {
+-        return mContext.getString(R.string.quick_settings_internet_label);
++        return mContext.getString(R.string.quick_settings_wifi_label);
+     }
+ 
+     @Override
+@@ -147,9 +153,7 @@ public class InternetTile extends QSTileImpl<SignalState> {
+ 
+     @Override
+     public boolean isAvailable() {
+-        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI)
+-                || (mController.hasMobileDataFeature()
+-                        && mHost.getUserContext().getUserId() == UserHandle.USER_SYSTEM);
++        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI);
+     }
+ 
+     @Nullable
+@@ -203,6 +207,8 @@ public class InternetTile extends QSTileImpl<SignalState> {
+         String mSsid;
+         @Nullable
+         String mWifiSignalContentDescription;
++        boolean mActivityIn;
++        boolean mActivityOut;
+         boolean mIsTransient;
+         @Nullable
+         public String mStatusLabel;
+@@ -220,6 +226,8 @@ public class InternetTile extends QSTileImpl<SignalState> {
+             wifiCallbackInfo.mWifiSignalIconId = this.mWifiSignalIconId;
+             wifiCallbackInfo.mSsid = this.mSsid;
+             wifiCallbackInfo.mWifiSignalContentDescription = this.mWifiSignalContentDescription;
++            wifiCallbackInfo.mActivityIn = this.mActivityIn;
++            wifiCallbackInfo.mActivityOut = this.mActivityOut;
+             wifiCallbackInfo.mIsTransient = this.mIsTransient;
+             wifiCallbackInfo.mStatusLabel = this.mStatusLabel;
+             wifiCallbackInfo.mNoDefaultNetwork = this.mNoDefaultNetwork;
+@@ -236,6 +244,8 @@ public class InternetTile extends QSTileImpl<SignalState> {
+                     .append(",mWifiSignalIconId=").append(mWifiSignalIconId)
+                     .append(",mSsid=").append(mSsid)
+                     .append(",mWifiSignalContentDescription=").append(mWifiSignalContentDescription)
++                    .append(",mActivityIn=").append(mActivityIn)
++                    .append(",mActivityOut=").append(mActivityOut)
+                     .append(",mIsTransient=").append(mIsTransient)
+                     .append(",mNoDefaultNetwork=").append(mNoDefaultNetwork)
+                     .append(",mNoValidatedNetwork=").append(mNoValidatedNetwork)
+@@ -311,6 +321,8 @@ public class InternetTile extends QSTileImpl<SignalState> {
+             synchronized (mWifiInfo) {
+                 mWifiInfo.mEnabled = indicators.enabled;
+                 mWifiInfo.mSsid = indicators.description;
++                mWifiInfo.mActivityIn = indicators.activityIn;
++                mWifiInfo.mActivityOut = indicators.activityOut;
+                 mWifiInfo.mIsTransient = indicators.isTransient;
+                 mWifiInfo.mStatusLabel = indicators.statusLabel;
+                 if (indicators.qsIcon != null) {
+@@ -347,7 +359,8 @@ public class InternetTile extends QSTileImpl<SignalState> {
+                 mCellularInfo.mRoaming = indicators.roaming;
+                 mCellularInfo.mMultipleSubs = mController.getNumberSubscriptions() > 1;
+             }
+-            refreshState(mCellularInfo);
++            // This device exposes the dedicated Wi-Fi tile; cellular state
++            // must never replace its icon or click target.
+         }
+ 
+         @Override
+@@ -361,9 +374,8 @@ public class InternetTile extends QSTileImpl<SignalState> {
+                 mEthernetInfo.mEthernetSignalIconId = icon.icon;
+                 mEthernetInfo.mEthernetContentDescription = icon.contentDescription;
+             }
+-            if (icon.visible) {
+-                refreshState(mEthernetInfo);
+-            }
++            // Ethernet remains visible in the status bar but does not replace
++            // the dedicated Wi-Fi tile.
+         }
+ 
+         @Override
+@@ -398,21 +410,7 @@ public class InternetTile extends QSTileImpl<SignalState> {
+             synchronized (mWifiInfo) {
+                 mWifiInfo.mAirplaneModeEnabled = icon.visible;
+             }
+-            if (!mSignalCallback.mEthernetInfo.mConnected) {
+-                // Always use mWifiInfo to refresh the Internet Tile if airplane mode is enabled,
+-                // because Internet Tile will show different information depending on whether WiFi
+-                // is enabled or not.
+-                if (mWifiInfo.mAirplaneModeEnabled) {
+-                    refreshState(mWifiInfo);
+-                // If airplane mode is disabled, we will use mWifiInfo to refresh the Internet Tile
+-                // if WiFi is currently connected to avoid any icon flickering.
+-                } else if (mWifiInfo.mEnabled && (mWifiInfo.mWifiSignalIconId > 0)
+-                        && (mWifiInfo.mSsid != null)) {
+-                    refreshState(mWifiInfo);
+-                } else {
+-                    refreshState(mCellularInfo);
+-                }
+-            }
++            refreshState(mWifiInfo);
+         }
+ 
+         @Override
+@@ -454,39 +452,17 @@ public class InternetTile extends QSTileImpl<SignalState> {
+     protected void handleUpdateState(SignalState state, Object arg) {
+         mQSLogger.logInternetTileUpdate(
+                 getTileSpec(), mLastTileState, arg == null ? "null" : arg.toString());
+-        if (arg instanceof CellularCallbackInfo) {
+-            mLastTileState = LAST_STATE_CELLULAR;
+-            handleUpdateCellularState(state, arg);
+-        } else if (arg instanceof WifiCallbackInfo) {
+-            mLastTileState = LAST_STATE_WIFI;
+-            handleUpdateWifiState(state, arg);
+-        } else if (arg instanceof EthernetCallbackInfo) {
+-            mLastTileState = LAST_STATE_ETHERNET;
+-            handleUpdateEthernetState(state, arg);
++        final WifiCallbackInfo wifiInfo;
++        if (arg instanceof WifiCallbackInfo) {
++            wifiInfo = (WifiCallbackInfo) arg;
+         } else {
+-            // handleUpdateState will be triggered when user expands the QuickSetting panel with
+-            // arg = null, in this case the last updated CellularCallbackInfo or WifiCallbackInfo
+-            // should be used to refresh the tile.
+-            if (mLastTileState == LAST_STATE_CELLULAR) {
+-                CellularCallbackInfo cellularInfo = new CellularCallbackInfo();
+-                synchronized (mSignalCallback.mCellularInfo) {
+-                    mSignalCallback.mCellularInfo.copyTo(cellularInfo);
+-                }
+-                handleUpdateCellularState(state, cellularInfo);
+-            } else if (mLastTileState == LAST_STATE_WIFI) {
+-                WifiCallbackInfo mifiInfo = new WifiCallbackInfo();
+-                synchronized (mSignalCallback.mWifiInfo) {
+-                    mSignalCallback.mWifiInfo.copyTo(mifiInfo);
+-                }
+-                handleUpdateWifiState(state, mifiInfo);
+-            } else if (mLastTileState == LAST_STATE_ETHERNET) {
+-                EthernetCallbackInfo ethernetInfo = new EthernetCallbackInfo();
+-                synchronized (mSignalCallback.mEthernetInfo) {
+-                    mSignalCallback.mEthernetInfo.copyTo(ethernetInfo);
+-                }
+-                handleUpdateEthernetState(state, ethernetInfo);
++            wifiInfo = new WifiCallbackInfo();
++            synchronized (mSignalCallback.mWifiInfo) {
++                mSignalCallback.mWifiInfo.copyTo(wifiInfo);
+             }
+         }
++        mLastTileState = LAST_STATE_WIFI;
++        handleUpdateWifiState(state, wifiInfo);
+     }
+ 
+     private void handleUpdateWifiState(SignalState state, Object arg) {
+@@ -501,14 +477,18 @@ public class InternetTile extends QSTileImpl<SignalState> {
+             state.slash.rotation = 6;
+         }
+         state.slash.isSlashed = false;
+-        state.secondaryLabel = getSecondaryLabel(cb.mIsTransient, removeDoubleQuotes(cb.mSsid));
++        state.secondaryLabel = getSecondaryLabel(cb.mIsTransient, cb.mStatusLabel);
+         state.state = Tile.STATE_ACTIVE;
+         state.dualTarget = true;
+         state.value = cb.mEnabled;
++        state.activityIn = cb.mEnabled && cb.mActivityIn;
++        state.activityOut = cb.mEnabled && cb.mActivityOut;
+         final StringBuffer minimalContentDescription = new StringBuffer();
+         final StringBuffer minimalStateDescription = new StringBuffer();
+         final Resources r = mContext.getResources();
+-        state.label = r.getString(R.string.quick_settings_internet_label);
++        state.label = wifiConnected && cb.mSsid != null
++                ? removeDoubleQuotes(cb.mSsid)
++                : r.getString(R.string.quick_settings_wifi_label);
+         if (cb.mAirplaneModeEnabled) {
+             if (!state.value) {
+                 state.state = Tile.STATE_INACTIVE;
+@@ -549,10 +529,13 @@ public class InternetTile extends QSTileImpl<SignalState> {
+             state.icon = ResourceIcon.get(WifiIcons.QS_WIFI_NO_NETWORK);
+         }
+         minimalContentDescription.append(
+-            mContext.getString(R.string.quick_settings_internet_label)).append(",");
++            mContext.getString(R.string.quick_settings_wifi_label)).append(",");
+         if (state.value && wifiConnected) {
+             minimalStateDescription.append(cb.mWifiSignalContentDescription);
+             minimalContentDescription.append(removeDoubleQuotes(cb.mSsid));
++            if (!TextUtils.isEmpty(state.secondaryLabel)) {
++                minimalContentDescription.append(",").append(state.secondaryLabel);
++            }
+         } else if (!TextUtils.isEmpty(state.secondaryLabel)) {
+             minimalContentDescription.append(",").append(state.secondaryLabel);
+         }
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/qs/QSTileHostTest.java b/packages/SystemUI/tests/src/com/android/systemui/qs/QSTileHostTest.java
+index 34d2b14d..8b2c2d92 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/qs/QSTileHostTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/qs/QSTileHostTest.java
+@@ -242,39 +242,39 @@ public class QSTileHostTest extends SysuiTestCase {
+     }
+ 
+     @Test
+-    public void testRemoveWifiAndCellularWithoutInternet() {
++    public void testKeepWifiAndRemoveCellularWithoutInternet() {
+         saveSetting("wifi, spec1, cell, spec2");
+ 
+-        assertEquals("internet", mQSTileHost.getSpecs().get(0));
++        assertEquals("wifi", mQSTileHost.getSpecs().get(0));
+         assertEquals("spec1", mQSTileHost.getSpecs().get(1));
+         assertEquals("spec2", mQSTileHost.getSpecs().get(2));
+     }
+ 
+     @Test
+-    public void testRemoveWifiAndCellularWithInternet() {
++    public void testPreferWifiAndRemoveCellularWithInternet() {
+         saveSetting("wifi, spec1, cell, spec2, internet");
+ 
+-        assertEquals("spec1", mQSTileHost.getSpecs().get(0));
+-        assertEquals("spec2", mQSTileHost.getSpecs().get(1));
+-        assertEquals("internet", mQSTileHost.getSpecs().get(2));
++        assertEquals("wifi", mQSTileHost.getSpecs().get(0));
++        assertEquals("spec1", mQSTileHost.getSpecs().get(1));
++        assertEquals("spec2", mQSTileHost.getSpecs().get(2));
+     }
+ 
+     @Test
+-    public void testRemoveWifiWithoutInternet() {
++    public void testKeepWifiWithoutInternet() {
+         saveSetting("spec1, wifi, spec2");
+ 
+         assertEquals("spec1", mQSTileHost.getSpecs().get(0));
+-        assertEquals("internet", mQSTileHost.getSpecs().get(1));
++        assertEquals("wifi", mQSTileHost.getSpecs().get(1));
+         assertEquals("spec2", mQSTileHost.getSpecs().get(2));
+     }
+ 
+     @Test
+-    public void testRemoveCellWithInternet() {
++    public void testReplaceInternetAndRemoveCell() {
+         saveSetting("spec1, spec2, cell, internet");
+ 
+         assertEquals("spec1", mQSTileHost.getSpecs().get(0));
+         assertEquals("spec2", mQSTileHost.getSpecs().get(1));
+-        assertEquals("internet", mQSTileHost.getSpecs().get(2));
++        assertEquals("wifi", mQSTileHost.getSpecs().get(2));
+     }
+ 
+     @Test

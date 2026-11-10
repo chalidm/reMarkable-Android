@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Code/resources only: each consuming application owns its permissions,
+     activity registration, UID, and private notebook directory. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.inkpad" />

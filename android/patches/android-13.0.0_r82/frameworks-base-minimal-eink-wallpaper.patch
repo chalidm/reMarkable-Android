@@ -1,0 +1,112 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java b/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
+index b962148b..7fe00061 100644
+--- a/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
++++ b/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
+@@ -20,12 +20,15 @@ import android.app.WallpaperColors;
+ import android.app.WallpaperManager;
+ import android.graphics.Bitmap;
+ import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.PixelFormat;
+ import android.graphics.RecordingCanvas;
+ import android.graphics.Rect;
+ import android.graphics.RectF;
+ import android.hardware.display.DisplayManager;
+ import android.hardware.display.DisplayManager.DisplayListener;
+ import android.os.Trace;
++import android.os.SystemProperties;
+ import android.service.wallpaper.WallpaperService;
+ import android.util.Log;
+ import android.view.Surface;
+@@ -53,6 +56,8 @@ public class ImageWallpaper extends WallpaperService {
+ 
+     private static final String TAG = ImageWallpaper.class.getSimpleName();
+     private static final boolean DEBUG = false;
++    private static final boolean EINK_MINIMAL_WALLPAPER = SystemProperties.getBoolean(
++            "ro.remarkable.minimal_wallpaper", false);
+ 
+     // keep track of the number of pages of the launcher for local color extraction purposes
+     private volatile int mPages = 1;
+@@ -76,7 +81,81 @@ public class ImageWallpaper extends WallpaperService {
+ 
+     @Override
+     public Engine onCreateEngine() {
+-        return new CanvasEngine();
++        return EINK_MINIMAL_WALLPAPER ? new MinimalEinkEngine() : new CanvasEngine();
++    }
++
++    /**
++     * A service-compatible wallpaper which owns only a one-pixel RGB565
++     * buffer. Disabling WallpaperManager entirely leaves a null framework
++     * service and crash-loops SystemUI; retaining the service while replacing
++     * its full-screen HWUI/bitmap surface removes that memory without changing
++     * the contract expected by SystemUI, WindowManager, or Launcher3.
++     */
++    class MinimalEinkEngine extends WallpaperService.Engine {
++        private SurfaceHolder mHolder;
++
++        MinimalEinkEngine() {
++            setFixedSizeAllowed(true);
++            setShowForAllUsers(true);
++        }
++
++        @Override
++        public void onCreate(SurfaceHolder holder) {
++            mHolder = holder;
++            holder.setFormat(PixelFormat.RGB_565);
++            holder.setFixedSize(1, 1);
++            setOffsetNotificationsEnabled(false);
++        }
++
++        @Override
++        public void onSurfaceCreated(SurfaceHolder holder) {
++            drawWhitePixel();
++        }
++
++        @Override
++        public void onSurfaceRedrawNeeded(SurfaceHolder holder) {
++            drawWhitePixel();
++        }
++
++        @Override
++        public void onVisibilityChanged(boolean visible) {
++            if (visible) drawWhitePixel();
++        }
++
++        @Override
++        public void onSurfaceDestroyed(SurfaceHolder holder) {
++            mHolder = null;
++        }
++
++        @Override
++        public boolean shouldZoomOutWallpaper() {
++            return false;
++        }
++
++        @Override
++        public boolean shouldWaitForEngineShown() {
++            return true;
++        }
++
++        @Override
++        public boolean supportsLocalColorExtraction() {
++            return false;
++        }
++
++        private void drawWhitePixel() {
++            final SurfaceHolder holder = mHolder;
++            if (holder == null || !holder.getSurface().isValid()) return;
++            Canvas canvas = null;
++            try {
++                canvas = holder.lockCanvas();
++                if (canvas != null) canvas.drawColor(Color.WHITE);
++            } catch (RuntimeException error) {
++                Log.w(TAG, "Unable to draw minimal e-ink wallpaper", error);
++            } finally {
++                if (canvas != null) holder.unlockCanvasAndPost(canvas);
++            }
++            reportEngineShown(false);
++        }
+     }
+ 
+     class CanvasEngine extends WallpaperService.Engine implements DisplayListener {

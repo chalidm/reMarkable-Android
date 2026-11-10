@@ -1,0 +1,143 @@
+# Paths removed from the pinned reDroid base layer as it is converted into
+# redroid-rootfs.squashfs (scripts/prepare-runtime.sh), reviewed against the
+# pinned image.
+#
+# The pinned OCI archive itself is never modified: this is a subtraction
+# applied to the layer stream, and every entry below must match at least one
+# member of that stream or the build fails. A base image that no longer
+# contains one of these paths is a different image and must be re-reviewed.
+#
+# Trailing "/" prunes a directory and everything under it. Everything here is
+# either unreachable on this device (no modem, no camera, no NFC, no GPU) or
+# already shadowed by the Ferrari overlay, which is the higher-priority lower
+# layer at runtime.
+#
+# Deliberately NOT pruned, with reasons:
+#   vendor/build.prop              - scripts/build-android-overlay.sh reads it
+#                                    out of this squashfs to derive its own
+#                                    copy; removing it breaks the overlay build
+#   vendor/lib64/egl/libEGL_mesa.so, vendor/lib64/dri/*, gralloc.gbm.so,
+#   libglapi/libdrm*/libgbm       - asserted by scripts/verify-build.sh and
+#                                    NEEDED by the kept etnaviv DRI driver
+#   system/lib64/libcamera_client.so, libcamera_metadata.so, libcamera2ndk.so
+#                                  - NEEDED by libandroid_runtime.so, i.e. by
+#                                    every app process; the camera *API* stays
+#   vendor/lib64/android.hardware.bluetooth@1.0.so, @1.1.so
+#                                  - NEEDED by the overlay's real BT HAL
+#   WebView, fonts, locales, media codecs, keystore, DocumentsUI, Telecom,
+#   BlockedNumberProvider, printing, Traceur - in scope for this device
+
+# --- duplicate power HAL --------------------------------------------------
+# The base's example service registers the SAME AIDL instance as the Ferrari
+# power HAL (android.hardware.power/IPower/default, version 3). init starts
+# both and the later addService wins, so this is a boot race, not dead weight.
+vendor/bin/hw/android.hardware.power-service.example
+vendor/etc/init/power-default.rc
+vendor/etc/vintf/manifest/power-default.xml
+
+# --- cellular: no modem on this device ------------------------------------
+vendor/bin/hw/rild
+vendor/etc/init/rild.rc
+vendor/lib64/libril.so
+vendor/lib64/librilutils.so
+vendor/lib64/libreference-ril.so
+vendor/lib64/android.hardware.radio@1.0.so
+vendor/lib64/android.hardware.radio@1.1.so
+system/priv-app/TeleService/
+system/priv-app/TelephonyProvider/
+system/priv-app/MmsService/
+system/app/SimAppDialog/
+system/system_ext/app/WAPPushManager/
+system/etc/compatconfig/TeleService-platform-compat-config.xml
+
+# --- camera: no camera hardware; the public API libraries stay -------------
+system/bin/cameraserver
+system/etc/init/cameraserver.rc
+system/lib64/libcameraservice.so
+system/lib64/android.frameworks.cameraservice.common@2.0.so
+system/lib64/android.frameworks.cameraservice.device@2.0.so
+system/lib64/android.frameworks.cameraservice.device@2.1.so
+system/lib64/android.frameworks.cameraservice.service@2.0.so
+system/lib64/android.frameworks.cameraservice.service@2.1.so
+system/lib64/android.frameworks.cameraservice.service@2.2.so
+system/etc/vintf/manifest/manifest_android.frameworks.cameraservice.service@2.2.xml
+system/product/app/Camera2/
+system/app/CameraExtensionsProxy/
+
+# --- NFC / Secure Element: no NFC hardware, both apps are persistent -------
+system/app/NfcNci/
+system/app/SecureElement/
+system/lib64/libnfc-nci.so
+system/lib64/libnfc_nci_jni.so
+system/lib64/android.hardware.nfc@1.0.so
+system/lib64/android.hardware.nfc@1.1.so
+system/lib64/android.hardware.nfc@1.2.so
+system/lib64/android.hardware.nfc-V1-ndk.so
+system/etc/libnfc-nci.conf
+system/product/media/audio/ui/NFCFailure.ogg
+system/product/media/audio/ui/NFCInitiated.ogg
+system/product/media/audio/ui/NFCSuccess.ogg
+system/product/media/audio/ui/NFCTransferComplete.ogg
+system/product/media/audio/ui/NFCTransferInitiated.ogg
+
+# --- shadowed by the Ferrari overlay (base copies can never be observed) ---
+system/system_ext/priv-app/SystemUI/
+system/system_ext/priv-app/Launcher3QuickStep/
+system/bin/extra_free_kbytes.sh
+vendor/lib64/libhwc2on1adapter.so
+vendor/etc/init/android.hardware.bluetooth@1.1-service.sim.rc
+vendor/etc/init/android.hardware.wifi@1.0-service.rc
+vendor/etc/vintf/manifest/android.hardware.wifi@1.0-service.xml
+
+# --- Vulkan ICDs for hardware this device does not have (pastel is pinned) -
+vendor/lib64/hw/vulkan.radeon.so
+vendor/lib64/hw/vulkan.nouveau.so
+vendor/lib64/hw/vulkan.lvp.so
+vendor/lib64/hw/vulkan.freedreno.so
+vendor/lib64/hw/vulkan.panfrost.so
+vendor/lib64/hw/vulkan.broadcom.so
+vendor/lib64/hw/vulkan.virtio.so
+
+# --- reDroid HAL leftovers the Ferrari overlay replaced or disabled --------
+vendor/lib64/hw/hwcomposer.redroid.so
+vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim
+vendor/bin/hw/android.hardware.wifi@1.0-service
+vendor/lib64/libwifi-hal.so
+vendor/lib64/android.hardware.wifi@1.0.so
+vendor/lib64/android.hardware.wifi@1.1.so
+vendor/lib64/android.hardware.wifi@1.2.so
+vendor/lib64/android.hardware.wifi@1.3.so
+vendor/lib64/android.hardware.wifi@1.4.so
+vendor/lib64/android.hardware.wifi@1.5.so
+vendor/lib64/android.hardware.wifi@1.6.so
+
+# --- reDroid streaming daemons: root services this port never starts -------
+# The base ships a root VNC server and a root uinput daemon. Both are disabled
+# and gated only by boot properties, and they exchange sockets with the stock
+# reDroid HWC (pruned above) through /ipc. This port uses its own HWC and input
+# path, so keeping them would only leave root services for anything able to set
+# those properties to start. libvncserver.so and libevdev.so.2 are NEEDED by
+# these two binaries and by nothing else in the pinned image (checked by
+# scanning every ELF file in the base layer).
+vendor/bin/vncserver
+vendor/bin/uinputd
+vendor/etc/init/vncserver.rc
+vendor/etc/init/uinputd.rc
+vendor/lib64/libvncserver.so
+vendor/lib64/libevdev.so.2
+
+# --- VA-API encoder test set: unreferenced, verified closed ----------------
+vendor/lib64/dri/libgallium_drv_video.so
+vendor/lib64/dri/nouveau_drv_video.so
+vendor/lib64/dri/r600_drv_video.so
+vendor/lib64/dri/radeonsi_drv_video.so
+vendor/lib64/dri/virtio_gpu_drv_video.so
+vendor/lib64/libva.so.2
+vendor/lib64/libva-drm.so.2
+vendor/bin/vainfo
+vendor/bin/avcenc
+vendor/bin/h264encode
+vendor/bin/hevcencode
+vendor/bin/jpegenc
+vendor/bin/vp8enc
+vendor/bin/vp9enc

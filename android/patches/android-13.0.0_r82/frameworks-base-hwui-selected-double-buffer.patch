@@ -1,0 +1,178 @@
+diff --git a/libs/hwui/renderthread/CacheManager.cpp b/libs/hwui/renderthread/CacheManager.cpp
+index ded2b06f..9f7c1f42 100644
+--- a/libs/hwui/renderthread/CacheManager.cpp
++++ b/libs/hwui/renderthread/CacheManager.cpp
+@@ -25,8 +25,11 @@
+ #include "pipeline/skia/SkiaMemoryTracer.h"
+ #include "renderstate/RenderState.h"
+ #include "thread/CommonPool.h"
++#include <android-base/properties.h>
+ #include <utils/Trace.h>
+ 
++#include <algorithm>
++#include <cstdint>
+ #include <GrContextOptions.h>
+ #include <SkExecutor.h>
+ #include <SkGraphics.h>
+@@ -45,10 +48,35 @@ namespace renderthread {
+ #define SURFACE_SIZE_MULTIPLIER (12.0f * 4.0f)
+ #define BACKGROUND_RETENTION_PERCENTAGE (0.5f)
+ 
++namespace {
++
++constexpr size_t kMiB = 1024u * 1024u;
++
++size_t configuredCacheBytes(const char* property, size_t fallback, size_t maximum) {
++    const int64_t configuredMiB =
++            android::base::GetIntProperty<int64_t>(property, -1);
++    if (configuredMiB < 0) {
++        return fallback;
++    }
++    if (configuredMiB == 0) {
++        return 0;
++    }
++    const uint64_t requested = static_cast<uint64_t>(configuredMiB) * kMiB;
++    return static_cast<size_t>(std::min<uint64_t>(requested, maximum));
++}
++
++}  // namespace
++
+ CacheManager::CacheManager()
+         : mMaxSurfaceArea(DeviceInfo::getWidth() * DeviceInfo::getHeight())
+-        , mMaxResourceBytes(mMaxSurfaceArea * SURFACE_SIZE_MULTIPLIER)
+-        , mBackgroundResourceBytes(mMaxResourceBytes * BACKGROUND_RETENTION_PERCENTAGE)
++        , mMaxResourceBytes(configuredCacheBytes(
++                  "ro.remarkable.hwui_gpu_cache_foreground_mb",
++                  mMaxSurfaceArea * SURFACE_SIZE_MULTIPLIER,
++                  mMaxSurfaceArea * SURFACE_SIZE_MULTIPLIER))
++        , mBackgroundResourceBytes(configuredCacheBytes(
++                  "ro.remarkable.hwui_gpu_cache_background_mb",
++                  mMaxResourceBytes * BACKGROUND_RETENTION_PERCENTAGE,
++                  mMaxResourceBytes))
+         // This sets the maximum size for a single texture atlas in the GPU font cache. If
+         // necessary, the cache can allocate additional textures that are counted against the
+         // total cache limits provided to Skia.
+@@ -59,6 +87,8 @@ CacheManager::CacheManager()
+                   std::max(mMaxGpuFontAtlasBytes * 4, SkGraphics::GetFontCacheLimit()))
+         , mBackgroundCpuFontCacheBytes(mMaxCpuFontCacheBytes * BACKGROUND_RETENTION_PERCENTAGE) {
+     SkGraphics::SetFontCacheLimit(mMaxCpuFontCacheBytes);
++    ALOGI("HWUI GPU cache limits: foreground=%zu MiB background=%zu MiB",
++          mMaxResourceBytes / kMiB, mBackgroundResourceBytes / kMiB);
+ }
+ 
+ void CacheManager::reset(sk_sp<GrDirectContext> context) {
+diff --git a/libs/hwui/renderthread/CanvasContext.cpp b/libs/hwui/renderthread/CanvasContext.cpp
+index f56d19bf..b11c449b 100644
+--- a/libs/hwui/renderthread/CanvasContext.cpp
++++ b/libs/hwui/renderthread/CanvasContext.cpp
+@@ -16,17 +16,22 @@
+ 
+ #include "CanvasContext.h"
+ 
++#include <android-base/properties.h>
+ #include <apex/window.h>
+ #include <fcntl.h>
+ #include <gui/TraceUtils.h>
+ #include <strings.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ #include <ui/Fence.h>
+ 
+ #include <algorithm>
+ #include <cstdint>
++#include <cstring>
+ #include <cstdlib>
+ #include <functional>
++#include <string>
++#include <string_view>
+ 
+ #include "../Properties.h"
+ #include "AnimationContext.h"
+@@ -58,6 +63,67 @@ namespace uirenderer {
+ namespace renderthread {
+ 
+ namespace {
++enum class EinkBufferMode {
++    Stock,
++    DoubleBuffered,
++    TripleBufferedException,
++};
++
++std::string readProcessName() {
++    char process[256]{};
++    const int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
++    if (fd < 0) return {};
++    const ssize_t count = read(fd, process, sizeof(process) - 1);
++    close(fd);
++    if (count <= 0) return {};
++    return std::string(process, strnlen(process, static_cast<size_t>(count)));
++}
++
++bool processListContains(const std::string& entries, std::string_view name) {
++    if (entries.empty() || name.empty()) return false;
++    size_t begin = 0;
++    while (begin <= entries.size()) {
++        const size_t end = entries.find(',', begin);
++        const std::string_view entry(entries.data() + begin,
++                (end == std::string::npos ? entries.size() : end) - begin);
++        if (entry == "*" || name == entry ||
++                (name.size() > entry.size() && name.compare(0, entry.size(), entry) == 0 &&
++                 name[entry.size()] == ':')) {
++            return true;
++        }
++        if (end == std::string::npos) break;
++        begin = end + 1;
++    }
++    return false;
++}
++
++EinkBufferMode einkBufferMode() {
++    // HWUI runs in the producer process, so this changes ordinary app windows
++    // without changing SurfaceFlinger or native/non-HWUI BufferQueues. A
++    // process suffix (":foo") inherits its package's policy.
++    if (getuid() < 10000) return EinkBufferMode::Stock;
++    const std::string process = readProcessName();
++    if (process.empty()) return EinkBufferMode::Stock;
++
++    const std::string tripleBuffered =
++            ::android::base::GetProperty("ro.remarkable.hwui_triple_buffer_apps", "");
++    if (processListContains(tripleBuffered, process)) {
++        return EinkBufferMode::TripleBufferedException;
++    }
++
++    // Keep the old allowlist as an override when the global switch is disabled.
++    // This makes default=false keep the per-app allowlist policy rather than
++    // silently changing the behaviour of the listed apps.
++    const std::string explicitlyDoubleBuffered =
++            ::android::base::GetProperty("ro.remarkable.hwui_double_buffer_apps", "");
++    if (processListContains(explicitlyDoubleBuffered, process) ||
++            ::android::base::GetBoolProperty(
++                    "ro.remarkable.hwui_double_buffer_default", false)) {
++        return EinkBufferMode::DoubleBuffered;
++    }
++    return EinkBufferMode::Stock;
++}
++
+ class ScopedActiveContext {
+ public:
+     ScopedActiveContext(CanvasContext* context) { sActiveContext = context; }
+@@ -165,9 +231,16 @@ static void setBufferCount(ANativeWindow* window) {
+     }
+     auto min_undequeued_buffers = static_cast<uint32_t>(query_value);
+ 
+-    // We only need to set min_undequeued + 2 because the renderahead amount was already factored into the
+-    // query for min_undequeued
+-    int bufferCount = min_undequeued_buffers + 2;
++    // An ordinary e-ink app is synchronously release-fence throttled at host
++    // consumption and cannot benefit from a second dequeued render-ahead
++    // buffer. Boot/navigation, input and pen-overlay processes remain explicit
++    // stock-buffer exceptions, as do packages added to the product denylist.
++    const EinkBufferMode einkMode = einkBufferMode();
++    const bool einkDoubleBuffered = einkMode == EinkBufferMode::DoubleBuffered;
++    int bufferCount = min_undequeued_buffers + (einkDoubleBuffered ? 1 : 2);
++    ALOGI_IF(einkDoubleBuffered, "E-ink double-buffered HWUI surface: count=%d", bufferCount);
++    ALOGI_IF(einkMode == EinkBufferMode::TripleBufferedException,
++            "E-ink triple-buffered HWUI exception: count=%d", bufferCount);
+     native_window_set_buffer_count(window, bufferCount);
+ }
+ 

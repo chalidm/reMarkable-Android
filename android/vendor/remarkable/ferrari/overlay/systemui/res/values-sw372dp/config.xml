@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Move's 578 dp width matches SystemUI's sw372dp navigation resource.
+     Define the compact six-button row at the same specificity so the target
+     cannot replace our default overlay with its stock three-button layout. -->
+<resources>
+    <string name="config_navBarLayout" translatable="false">eink_refresh[1WC],eink_mode[1WC],eink_fast_ink[1WC];;back[1WC],home[1WC],recent[1WC]</string>
+    <string name="config_navBarLayoutQuickstep" translatable="false">eink_refresh[1WC],eink_mode[1WC],eink_fast_ink[1WC];;back[1WC],home[1WC],contextual[1WC]</string>
+</resources>

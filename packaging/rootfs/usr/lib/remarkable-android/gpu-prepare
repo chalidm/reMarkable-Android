@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+# Etnaviv is deliberately absent from the stock boot path. This gate loads it
+# only after imx-drm has permanently claimed card0, then gives Android a new
+# directory containing only etnaviv's render node. Hardware mode is fail-closed:
+# Android is never started with a silently selected software renderer. A
+# bounded retry window absorbs displayd, module-probe and devtmpfs races; a
+# persistent failure returns non-zero so the session can recover to stock.
+
+run_root="${RM_GPU_RUN_ROOT:-/run/remarkable-android}"
+host_dri_root="${RM_GPU_DRI_ROOT:-/dev/dri}"
+sys_class_drm="${RM_GPU_SYS_CLASS_DRM:-/sys/class/drm}"
+sys_module_root="${RM_GPU_SYS_MODULE_ROOT:-/sys/module}"
+requested_mode="${RM_ANDROID_GPU_MODE:-hardware}"
+test_regular_nodes="${RM_GPU_TEST_ALLOW_REGULAR_NODES:-0}"
+# Total bounded window for hardware retries. The service-level Type=notify
+# ordering should make the first attempt succeed; retries cover asynchronous
+# module probing and devtmpfs publication. Zero performs exactly one attempt.
+display_wait_s="${RM_GPU_DISPLAY_WAIT_S:-30}"
+retry_interval_s="${RM_GPU_RETRY_INTERVAL_S:-1}"
+curated_dri="$run_root/dri"
+status_file="$run_root/gpu-status"
+owned_file="$run_root/etnaviv-owned"
+display_socket="${RM_GPU_DISPLAY_SOCKET:-/run/remarkable-android-guest/frame.sock}"
+display_pid_file="${RM_GPU_DISPLAY_PID_FILE:-$run_root/displayd.pid}"
+module=etnaviv
+cache_sync_file="$sys_module_root/$module/parameters/dmabuf_cache_sync"
+failure_reason=not-attempted
+
+case "$requested_mode" in
+    # auto is retained as a compatibility alias for already-installed
+    # device.env files. It now has the same hardware-required semantics.
+    auto|hardware|software) ;;
+    *) echo "Invalid RM_ANDROID_GPU_MODE: $requested_mode" >&2; exit 1 ;;
+esac
+case "$test_regular_nodes" in
+    0|1) ;;
+    *) echo "Invalid RM_GPU_TEST_ALLOW_REGULAR_NODES" >&2; exit 1 ;;
+esac
+case "$display_wait_s" in
+    ''|*[!0-9]*) echo "Invalid RM_GPU_DISPLAY_WAIT_S" >&2; exit 1 ;;
+esac
+case "$retry_interval_s" in
+    ''|*[!0-9]*) echo "Invalid RM_GPU_RETRY_INTERVAL_S" >&2; exit 1 ;;
+    0) echo "RM_GPU_RETRY_INTERVAL_S must be positive" >&2; exit 1 ;;
+esac
+
+node_is_usable() {
+    local node="$1"
+    [[ -c "$node" || ("$test_regular_nodes" == 1 && -f "$node") ]]
+}
+
+ensure_managed_directory() {
+    local entry
+    mkdir -p "$run_root" || return 1
+    if [[ -L "$run_root" || ! -d "$run_root" ]]; then
+        echo "Unsafe GPU runtime root: $run_root" >&2
+        return 1
+    fi
+    if [[ -e "$curated_dri" || -L "$curated_dri" ]]; then
+        if [[ -L "$curated_dri" || ! -d "$curated_dri" ]]; then
+            echo "Unsafe curated DRM bind source: $curated_dri" >&2
+            return 1
+        fi
+    else
+        mkdir "$curated_dri" || return 1
+    fi
+    if [[ "$test_regular_nodes" == 0 ]]; then
+        chown 0:0 "$curated_dri" || return 1
+    fi
+    chmod 0755 "$curated_dri" || return 1
+    shopt -s nullglob dotglob
+    for entry in "$curated_dri"/*; do
+        if [[ -d "$entry" && ! -L "$entry" ]]; then
+            echo "Unexpected directory in curated DRM bind source: $entry" >&2
+            return 1
+        fi
+        rm -f -- "$entry" || return 1
+    done
+    shopt -u nullglob dotglob
+}
+
+write_status() {
+    local selected="$1" reason="$2" host_node="${3:-}" guest_node="${4:-}"
+    local driver="${5:-}" card_driver="${6:-}" temporary
+    temporary="$status_file.tmp.$$"
+    umask 022
+    {
+        printf 'schema=1\n'
+        printf 'requested=%s\n' "$requested_mode"
+        printf 'selected=%s\n' "$selected"
+        printf 'reason=%s\n' "$reason"
+        printf 'host_node=%s\n' "$host_node"
+        printf 'guest_node=%s\n' "$guest_node"
+        printf 'driver=%s\n' "$driver"
+        printf 'card0_driver=%s\n' "$card_driver"
+    } > "$temporary"
+    chmod 0644 "$temporary" || return 1
+    mv -f -- "$temporary" "$status_file" || return 1
+}
+
+drm_driver() {
+    local name="$1" resolved="" uevent
+    resolved="$(readlink -f "$sys_class_drm/$name/device/driver" 2>/dev/null || true)"
+    if [[ -n "$resolved" ]]; then
+        basename "$resolved"
+        return 0
+    fi
+    uevent="$sys_class_drm/$name/device/uevent"
+    if [[ -r "$uevent" ]]; then
+        sed -n 's/^DRIVER=//p' "$uevent" | head -n 1
+    fi
+}
+
+display_is_ready() {
+    local card_driver display_pid
+    card_driver="$(drm_driver card0)"
+    if [[ "$card_driver" != imx-drm ]]; then
+        failure_reason=card0-not-imx-drm
+        return 1
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        if ! systemctl is-active --quiet rm-android-displayd.service; then
+            failure_reason=displayd-not-ready
+            return 1
+        fi
+    fi
+    # The frame endpoint and PID are emitted only after Quill initialized.
+    # They are a stronger readiness proof than a connector sysfs name, which
+    # can appear before displayd is usable and can itself be published late.
+    if [[ ! -S "$display_socket" &&
+          ("$test_regular_nodes" != 1 || ! -f "$display_socket") ]]; then
+        failure_reason=display-socket-not-ready
+        return 1
+    fi
+    if [[ ! -r "$display_pid_file" ]]; then
+        failure_reason=display-pid-not-ready
+        return 1
+    fi
+    read -r display_pid < "$display_pid_file" || true
+    if [[ ! "$display_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$display_pid" 2>/dev/null; then
+        failure_reason=display-process-not-ready
+        return 1
+    fi
+    return 0
+}
+
+unload_owned_module() {
+    [[ -e "$owned_file" ]] || return 0
+    if [[ -d "$sys_module_root/$module" ]]; then
+        if ! modprobe -r "$module"; then
+            echo "Could not unload Android-owned $module module" >&2
+            return 1
+        fi
+    fi
+    rm -f -- "$owned_file" || return 1
+}
+
+select_software_mode() {
+    local reason="$1" card_driver="" unload_suffix=""
+    ensure_managed_directory
+    if ! unload_owned_module; then
+        unload_suffix=-module-still-loaded
+    fi
+    card_driver="$(drm_driver card0)"
+    write_status software "${reason}${unload_suffix}" "" "" "" "$card_driver"
+    echo "Android GPU: explicit software mode (${reason}${unload_suffix})" >&2
+    return 0
+}
+
+hardware_not_ready() {
+    failure_reason="$1"
+    return 1
+}
+
+module_has_cache_sync() {
+    local value=
+    if [[ ! -r "$cache_sync_file" ]]; then
+        hardware_not_ready dmabuf-cache-sync-missing
+        return
+    fi
+    read -r value < "$cache_sync_file" || true
+    case "$value" in
+        Y|y|1) return 0 ;;
+        *) hardware_not_ready dmabuf-cache-sync-disabled ;;
+    esac
+}
+
+reset_hardware_attempt() {
+    ensure_managed_directory || return 1
+    if ! unload_owned_module; then
+        failure_reason="${failure_reason}-module-still-loaded"
+        return 1
+    fi
+    return 0
+}
+
+start_gpu_once() {
+    local card_identity card_driver module_preexisting=0
+    local node name driver sys_dev major minor actual_major actual_minor guest_node
+    local -a render_nodes=()
+
+    ensure_managed_directory || return 2
+    display_is_ready || return 1
+    card_identity="$(readlink -f "$sys_class_drm/card0/device" 2>/dev/null || true)"
+    card_driver="$(drm_driver card0)"
+    if [[ -z "$card_identity" || "$card_driver" != imx-drm ]]; then
+        hardware_not_ready card0-not-imx-drm
+        return
+    fi
+
+    [[ -d "$sys_module_root/$module" ]] && module_preexisting=1
+    if ! modprobe "$module"; then
+        hardware_not_ready module-load-failed
+        return
+    fi
+    if [[ ! -d "$sys_module_root/$module" ]]; then
+        hardware_not_ready module-not-present
+        return
+    fi
+    if (( module_preexisting == 0 )); then
+        if ! : > "$owned_file" || ! chmod 0600 "$owned_file"; then
+            hardware_not_ready module-ownership-marker-failed
+            return
+        fi
+    fi
+    # The cacheable direct-frame allocator is safe only when the exporter
+    # invalidates its native GEM cache after the producer fence. An older
+    # etnaviv module can render correctly while displayd reads stale pixels,
+    # so missing capability is a hard failure, never a software fallback.
+    module_has_cache_sync || return 1
+
+    # Driver registration and devtmpfs publication are asynchronous.  Two
+    # seconds is well above the observed probe time but still keeps a failed
+    # experiment off Android's critical boot path.
+    for _ in {1..20}; do
+        render_nodes=()
+        for node in "$host_dri_root"/renderD*; do
+            [[ -e "$node" ]] || continue
+            name="${node##*/}"
+            driver="$(drm_driver "$name")"
+            if [[ "$driver" == etnaviv ]] && node_is_usable "$node"; then
+                render_nodes+=("$node")
+            fi
+        done
+        ((${#render_nodes[@]} == 1)) && break
+        sleep 0.1
+    done
+    if ((${#render_nodes[@]} != 1)); then
+        hardware_not_ready render-node-count
+        return
+    fi
+
+    # A late probe is only acceptable while the stock display device remains
+    # byte-for-byte the one validated before modprobe and displayd survived it.
+    if [[ "$(readlink -f "$sys_class_drm/card0/device" 2>/dev/null || true)" != "$card_identity" ]]; then
+        hardware_not_ready card0-changed-after-load
+        return
+    fi
+    display_is_ready || return 1
+
+    node="${render_nodes[0]}"
+    name="${node##*/}"
+    sys_dev="$sys_class_drm/$name/dev"
+    if [[ ! -r "$sys_dev" ]]; then
+        hardware_not_ready render-node-missing-dev
+        return
+    fi
+    IFS=: read -r major minor < "$sys_dev" || true
+    if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ ]]; then
+        hardware_not_ready render-node-invalid-dev
+        return
+    fi
+    if [[ "$test_regular_nodes" == 0 ]]; then
+        actual_major="$(stat -c '%t' "$node" 2>/dev/null || true)"
+        actual_minor="$(stat -c '%T' "$node" 2>/dev/null || true)"
+        if [[ ! "$actual_major" =~ ^[0-9a-fA-F]+$ ||
+              ! "$actual_minor" =~ ^[0-9a-fA-F]+$ ||
+              $((16#$actual_major)) -ne $major || $((16#$actual_minor)) -ne $minor ]]; then
+            hardware_not_ready render-node-device-mismatch
+            return
+        fi
+    fi
+
+    guest_node="$curated_dri/$name"
+    if ! mknod "$guest_node" c "$major" "$minor"; then
+        hardware_not_ready curated-node-create-failed
+        return
+    fi
+    if ! chmod 0666 "$guest_node"; then
+        hardware_not_ready curated-node-chmod-failed
+        return
+    fi
+    if ! node_is_usable "$guest_node" || [[ -e "$curated_dri/card0" ]]; then
+        hardware_not_ready curated-node-invalid
+        return
+    fi
+    write_status hardware ready "$node" "/dev/dri/$name" etnaviv imx-drm || return 2
+    echo "Android GPU: etnaviv $node exposed as /dev/dri/$name" >&2
+}
+
+start_gpu() {
+    local deadline result previous_reason=
+    ensure_managed_directory
+    if [[ "$requested_mode" == software ]]; then
+        select_software_mode configured-software
+        return
+    fi
+
+    deadline=$((SECONDS + display_wait_s))
+    while true; do
+        result=0
+        start_gpu_once || result=$?
+        if ((result == 0)); then
+            return 0
+        fi
+        if ((result != 1)); then
+            write_status failed unsafe-runtime-state "" "" "" "$(drm_driver card0)"
+            echo "Android GPU: fatal runtime-state validation failure" >&2
+            return 1
+        fi
+        if ! reset_hardware_attempt; then
+            write_status failed "$failure_reason" "" "" "" "$(drm_driver card0)"
+            echo "Android GPU: $failure_reason; cleanup failed" >&2
+            return 1
+        fi
+        if ((display_wait_s == 0 || SECONDS >= deadline)); then
+            write_status failed "$failure_reason" "" "" "" "$(drm_driver card0)"
+            echo "Android GPU: $failure_reason after ${display_wait_s}s; refusing software boot" >&2
+            return 1
+        fi
+        if [[ "$failure_reason" != "$previous_reason" ]]; then
+            write_status retrying "$failure_reason" "" "" "" "$(drm_driver card0)"
+            echo "Android GPU: $failure_reason; retrying hardware initialization" >&2
+            previous_reason="$failure_reason"
+        fi
+        sleep "$retry_interval_s"
+    done
+}
+
+stop_gpu() {
+    local reason=stopped
+    ensure_managed_directory
+    if ! unload_owned_module; then
+        reason=stopped-module-still-loaded
+    fi
+    write_status stopped "$reason" "" "" "" "$(drm_driver card0)"
+}
+
+case "${1:-}" in
+    start) start_gpu ;;
+    stop) stop_gpu ;;
+    *) echo "usage: gpu-prepare start|stop" >&2; exit 2 ;;
+esac

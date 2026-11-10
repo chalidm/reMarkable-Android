@@ -1,0 +1,43 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (C) 2026 Chalid Raqami
+;
+; Original QMLDiff patch for the reMarkable OS sidebar; its anchors are present
+; in 3.28.0.172 and 3.29.1.0 (config/stock/ selects the patch). It uses the
+; GPL QMLDiff format and public XOVI extension interface; it is not copied from
+; Vellum, reManager, or another menu package.
+AFFECT /qml/device/view/navigator/Sidebar.qml
+    IMPORT io.github.chalidm.RemarkableAndroid 1.0
+
+    TRAVERSE FocusScope#root > ColumnLayout#filterColumn
+        LOCATE AFTER ArkControls.SidebarItem#settingsButton
+        INSERT {
+        ArkControls.SidebarItem {
+            id: androidSessionButton
+            objectName: "androidSessionButton"
+            width: parent.width
+            iconSource: "qrc:/ark/icons/screen_share"
+            //: Recommended character limit for translation: 12
+            text: qsTr("Android")
+            font.weight: Font.Medium
+            enabled: !androidSessionBridge.busy
+            Layout.preferredWidth: parent.width
+
+            AndroidSessionBridge {
+                id: androidSessionBridge
+            }
+
+            onClicked: {
+                activate();
+            }
+
+            function activate() {
+                if (!androidSessionBridge.requestAndroid()) {
+                    return;
+                }
+                root.toggle();
+                root.sidebarMenuClicked("Android");
+            }
+        }
+        }
+    END TRAVERSE
+END AFFECT

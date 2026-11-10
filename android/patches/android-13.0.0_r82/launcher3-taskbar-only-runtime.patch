@@ -1,0 +1,79 @@
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarViewController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarViewController.java
+index 6eb409e..e6ce5a5 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarViewController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarViewController.java
+@@ -35,6 +35,7 @@ import android.animation.ObjectAnimator;
+ import android.animation.ValueAnimator;
+ import android.annotation.NonNull;
+ import android.graphics.Rect;
++import android.os.SystemProperties;
+ import android.util.Log;
+ import android.view.MotionEvent;
+ import android.view.View;
+@@ -74,6 +75,8 @@ import java.util.function.Predicate;
+ public class TaskbarViewController implements TaskbarControllers.LoggableTaskbarController {
+ 
+     private static final String TAG = TaskbarViewController.class.getSimpleName();
++    private static final boolean EINK_TASKBAR_ONLY = SystemProperties.getBoolean(
++            "ro.remarkable.launcher3_taskbar_only", false);
+ 
+     private static final Runnable NO_OP = () -> { };
+ 
+@@ -159,7 +162,7 @@ public class TaskbarViewController implements TaskbarControllers.LoggableTaskbar
+         mTaskbarIconScaleForStash.updateValue(1f);
+ 
+         mModelCallbacks.init(controllers);
+-        if (mActivity.isUserSetupComplete()) {
++        if (mActivity.isUserSetupComplete() && !EINK_TASKBAR_ONLY) {
+             // Only load the callbacks if user setup is completed
+             LauncherAppState.getInstance(mActivity).getModel().addCallbacksAndLoad(mModelCallbacks);
+         }
+@@ -179,7 +182,10 @@ public class TaskbarViewController implements TaskbarControllers.LoggableTaskbar
+     }
+ 
+     public void onDestroy() {
+-        LauncherAppState.getInstance(mActivity).getModel().removeCallbacks(mModelCallbacks);
++        final LauncherAppState app = LauncherAppState.getInstanceNoCreate();
++        if (!EINK_TASKBAR_ONLY && app != null) {
++            app.getModel().removeCallbacks(mModelCallbacks);
++        }
+         mActivity.removeOnDeviceProfileChangeListener(mDeviceProfileChangeListener);
+         mModelCallbacks.unregisterListeners();
+     }
+diff --git a/quickstep/src/com/android/quickstep/TouchInteractionService.java b/quickstep/src/com/android/quickstep/TouchInteractionService.java
+index a0255ac..f858a4c 100644
+--- a/quickstep/src/com/android/quickstep/TouchInteractionService.java
++++ b/quickstep/src/com/android/quickstep/TouchInteractionService.java
+@@ -57,6 +57,7 @@ import android.os.Bundle;
+ import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.util.Log;
+ import android.view.Choreographer;
+ import android.view.InputEvent;
+@@ -144,6 +145,8 @@ public class TouchInteractionService extends Service
+     private static final String TAG = "TouchInteractionService";
+ 
+     private static final String HAS_ENABLED_QUICKSTEP_ONCE = "launcher.has_enabled_quickstep_once";
++    private static final boolean EINK_TASKBAR_ONLY = SystemProperties.getBoolean(
++            "ro.remarkable.launcher3_taskbar_only", false);
+ 
+     private final TISBinder mTISBinder = new TISBinder();
+ 
+@@ -410,7 +413,14 @@ public class TouchInteractionService extends Service
+         mDeviceState = new RecentsAnimationDeviceState(this, true);
+         mTaskbarManager = new TaskbarManager(this);
+         mRotationTouchHelper = mDeviceState.getRotationTouchHelper();
+-        BootAwarePreloader.start(this);
++        // InkLauncher owns HOME on this product. Preloading Launcher3's full
++        // workspace/model/icon database buys no launch latency for the taskbar
++        // or fallback Recents activity and keeps tens of MiB resident. A direct
++        // launch of QuickstepLauncher still creates the model on demand, so it
++        // remains a functional recovery HOME.
++        if (!EINK_TASKBAR_ONLY) {
++            BootAwarePreloader.start(this);
++        }
+ 
+         // Call runOnUserUnlocked() before any other callbacks to ensure everything is initialized.
+         mDeviceState.runOnUserUnlocked(this::onUserUnlocked);

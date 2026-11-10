@@ -1,0 +1,18 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index b9cf2a7..1a4dcf5 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -346,7 +346,13 @@
+         </activity>
+         <service android:name="com.android.gallery3d.app.BatchService" />
+ 
++        <!-- The Ferrari tablet has no camera HAL.  The stock receiver calls
++             Camera.getNumberOfCameras() synchronously from BOOT_COMPLETED;
++             without a camera service that blocks the ordered boot broadcast
++             for its full binder timeout.  Keep the component in the APK for
++             source compatibility, but never schedule it on this product. -->
+         <receiver android:name="com.android.camera.DisableCameraReceiver"
++            android:enabled="false"
+             android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.BOOT_COMPLETED" />

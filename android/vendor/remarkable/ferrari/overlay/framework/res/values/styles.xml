@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every windowAnimationStyle referenced by the shipped framework themes,
+     replaced by empty styles with no parent. Window, task, dialog and toast
+     transitions then resolve to no animation at all, independent of the
+     Settings.Global animation scales that the companion app also zeroes.
+     The explicit empty parent is required: a dotted style name inside an
+     overlay would otherwise try to inherit from a style in the overlay
+     package itself, which does not exist. -->
+<resources>
+    <style name="Animation.Activity" parent="" />
+    <style name="Animation.Dialog" parent="" />
+    <style name="Animation.Translucent" parent="" />
+    <style name="Animation.Toast" parent="" />
+    <style name="Animation.DeviceDefault.Activity" parent="" />
+    <style name="Animation.DeviceDefault.Dialog" parent="" />
+</resources>

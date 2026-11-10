@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The e-ink UI pairs regular body text with bold emphasis in one grotesque
+     family. Roboto Regular
+     hairlines break up once the panel collapses to bilevel, so the
+     DeviceDefault faces are shifted one weight up.
+
+     config_recentsComponentName is deliberately NOT overridden: on
+     tablet-width screens SystemUI never creates navigation-button windows
+     (NavigationBarController delegates to the QuickStep taskbar
+     unconditionally), so disabling the overview proxy leaves an empty white
+     band with no navigation at all (observed on device). The
+     taskbar therefore stays as the navigation surface; the palette renders
+     it white, the single-tone overlay turns its buttons pure black, and its
+     app icons deliberately keep their colours. -->
+<resources>
+    <string name="config_bodyFontFamily" translatable="false">sans-serif-medium</string>
+    <string name="config_bodyFontFamilyMedium" translatable="false">sans-serif-bold</string>
+    <string name="config_headlineFontFamily" translatable="false">sans-serif-medium</string>
+
+    <!-- Eight disposable cached processes leave materially more room for the
+         foreground reader and the system UI on this 2 GiB device. The boot
+         provisioner enforces the same value through ActivityManager because
+         DeviceConfig/runtime state can otherwise override this resource. -->
+    <integer name="config_customizedMaxCachedProcesses">8</integer>
+
+    <!-- Recents snapshots are shown on a 16-bit panel. Keeping their opaque
+         pixels in RGBA8888 doubles pinned graphics memory with no visible
+         benefit, so WindowManager captures eligible snapshots as RGB565. -->
+    <bool name="config_use16BitTaskSnapshotPixelFormat">true</bool>
+
+    <!-- Long-press power goes to the dual-boot-aware menu, not Android's
+         stock global actions. The host power daemon actually drives this by
+         launching PowerMenuActivity, so this value is belt-and-braces for any
+         power key that reaches the framework directly: 1 = global actions. -->
+    <integer name="config_longPressOnPowerBehavior">1</integer>
+
+    <!-- The kernel exposes the folio magnet as EV_SW/SW_LID. Event1 is
+         mapped into the container by the host runtime, so use Android's
+         native lid policy for close-to-sleep and open-to-wake. The provision
+         app performs the matching one-time Settings.Global migration for
+         preserved userdata; this resource supplies the fresh-data default. -->
+    <bool name="config_lidControlsSleep">true</bool>
+
+    <!-- Frontlight brightness (docs/BRIGHTNESS.md). The lights HAL
+         already actuates the Awinic frontlight, but the reDroid base leaves the
+         primary display without a usable manual brightness range, so Settings
+         hides (or freezes) the slider. Re-assert AOSP's known-good manual 10..255
+         range and force auto-brightness off — there is no ambient sensor. The
+         E-Ink Center additionally mirrors the slider to the host and offers its
+         own control. On a reflective e-ink panel a wrong value only changes the
+         frontlight, never the readability of the content, so this is safe to set
+         even though the tablet cannot be power-cycled by hand. -->
+    <!-- No lock screen. The pinned reDroid base already sets this, but that
+         lives in the disposable AOSP worktree and is re-synced from upstream,
+         so own the value here too. It suppresses keyguard entirely as long as
+         no credential is set; the provisioning app records the matching
+         explicit preference through LockPatternUtils. -->
+    <bool name="config_disableLockscreenByDefault">true</bool>
+
+    <bool name="config_automatic_brightness_available">false</bool>
+    <integer name="config_screenBrightnessSettingMinimum">10</integer>
+    <integer name="config_screenBrightnessSettingMaximum">255</integer>
+    <integer name="config_screenBrightnessSettingDefault">102</integer>
+    <integer name="config_screenBrightnessDim">10</integer>
+
+    <!-- Doze and App Standby. AOSP ships config_enableAutoPowerModes=false,
+         so DeviceIdleController never progresses and App Standby buckets are
+         never applied: background apps keep their alarms, jobs and network
+         while the screen is off. On a device that is shut in a folio for days
+         at a time that is the wrong default.
+
+         The second override is not optional, and is the whole reason this
+         pair has to land together. With config_autoPowerModeUseMotionSensor
+         left at AOSP's true, DeviceIdleController waits on a significant-
+         motion sensor to decide the device is stationary - and
+         `dumpsys sensorservice` on this tablet reports no such sensor at all.
+         Doze would arm and then sit in its first stage indefinitely, which
+         looks exactly like the feature not working. The panel is a fixed
+         slab with no accelerometer exposed to Android, so telling the
+         controller not to wait for motion is also simply true. -->
+    <bool name="config_enableAutoPowerModes">true</bool>
+    <bool name="config_autoPowerModeUseMotionSensor">false</bool>
+</resources>

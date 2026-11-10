@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Flat tabs use an underline instead of the outlined cards used by modes.
+     The active edge is deliberately thick enough to survive mono waveforms. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@android:color/white" />
+                </shape>
+            </item>
+            <item android:gravity="bottom" android:height="4dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="@android:color/black" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@android:color/white" />
+                </shape>
+            </item>
+            <item android:gravity="bottom" android:height="1dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="#ff999999" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

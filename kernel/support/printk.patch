@@ -1,0 +1,24 @@
+--- a/include/linux/printk.h
++++ b/include/linux/printk.h
+@@ -78,6 +78,7 @@
+ /* strlen("ratelimit") + 1 */
+ #define DEVKMSG_STR_MAX_SIZE 10
+ extern char devkmsg_log_str[DEVKMSG_STR_MAX_SIZE];
++void rm_support_enable_devkmsg(void);
+ struct ctl_table;
+ 
+ extern int suppress_printk;
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -199,3 +199,11 @@
+ char devkmsg_log_str[DEVKMSG_STR_MAX_SIZE] = "ratelimit";
++
++/* Diagnostic only: called after the owned capsule has been claimed and
++ * before first userspace. No change to unarmed boots or stock kernels. */
++void rm_support_enable_devkmsg(void)
++{
++	devkmsg_log = DEVKMSG_LOG_MASK_ON;
++	strscpy(devkmsg_log_str, "on");
++}
+ #if defined(CONFIG_PRINTK) && defined(CONFIG_SYSCTL)
+ int devkmsg_sysctl_set_loglvl(const struct ctl_table *table, int write,

@@ -1,0 +1,701 @@
+diff -ruN '--exclude=.remarkable-android-preserved-egl' mesa-pristine/android/Android.mk mesa-b3/android/Android.mk
+--- a/android/Android.mk	2024-05-22 18:48:39.000000000 +0200
++++ b/android/Android.mk	2026-08-11 02:17:02.622951510 +0200
+@@ -21,11 +21,19 @@
+ # FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ # DEALINGS IN THE SOFTWARE.
+ 
+-ifneq ($(filter true, $(BOARD_MESA3D_USES_MESON_BUILD)),)
+-
++# This source tree is staged only for the reMarkable-preserved EGL module.
++# Keep the normal AOSP Mesa checkout and reDroid's coherent vendor prebuilts
++# untouched; this module replaces only the matching 24.0.8 EGL loader.
+ LOCAL_PATH := $(call my-dir)
+ MESA3D_TOP := $(dir $(LOCAL_PATH))
+ 
++_RM_SAVED_MESA3D_GALLIUM_DRIVERS := $(BOARD_MESA3D_GALLIUM_DRIVERS)
++_RM_SAVED_MESA3D_VULKAN_DRIVERS := $(BOARD_MESA3D_VULKAN_DRIVERS)
++_RM_SAVED_MESA3D_BUILD_LIBGBM := $(BOARD_MESA3D_BUILD_LIBGBM)
++BOARD_MESA3D_GALLIUM_DRIVERS := etnaviv
++BOARD_MESA3D_VULKAN_DRIVERS :=
++BOARD_MESA3D_BUILD_LIBGBM := false
++
+ LIBDRM_VERSION = $(shell cat external/libdrm/meson.build | grep -o "\<version\>\s*:\s*'\w*\.\w*\.\w*'" | grep -o "\w*\.\w*\.\w*" | head -1)
+ 
+ MESA_VK_LIB_SUFFIX_amd := radeon
+@@ -39,9 +47,10 @@
+ 
+ include $(CLEAR_VARS)
+ 
+-LOCAL_SHARED_LIBRARIES := libc libdl libdrm libm liblog libcutils libz libc++ libnativewindow libsync libhardware
++LOCAL_SHARED_LIBRARIES := libc libdl libdrm.so.2 libm liblog libcutils libz libc++_shared_p libnativewindow libsync libhardware
+ LOCAL_STATIC_LIBRARIES := libexpat libarect libelf
+ LOCAL_HEADER_LIBRARIES := libnativebase_headers hwvulkan_headers
++LOCAL_C_INCLUDES := external/libdrm external/libdrm/android external/libdrm/include/drm
+ MESON_GEN_PKGCONFIGS := cutils expat hardware libdrm:$(LIBDRM_VERSION) nativewindow sync zlib:1.2.11 libelf
+ LOCAL_CFLAGS += $(BOARD_MESA3D_CFLAGS)
+ 
+@@ -164,30 +173,28 @@
+ endif
+ endef
+ 
+-ifneq ($(strip $(BOARD_MESA3D_GALLIUM_DRIVERS)),)
+-# Module 'libgallium_dri', produces '/vendor/lib{64}/dri/libgallium_dri.so'
+-# This module also trigger DRI symlinks creation process
+-$(eval $(call mesa3d-lib,libgallium_dri,.so.0,dri,MESA3D_GALLIUM_DRI_BIN))
+-# Module 'libglapi', produces '/vendor/lib{64}/libglapi.so'
+-$(eval $(call mesa3d-lib,libglapi,.so.0,,MESA3D_LIBGLAPI_BIN))
+-
+-# Module 'libEGL_mesa', produces '/vendor/lib{64}/egl/libEGL_mesa.so'
+-$(eval $(call mesa3d-lib,libEGL_mesa,.so.1,egl,MESA3D_LIBEGL_BIN))
+-# Module 'libGLESv1_CM_mesa', produces '/vendor/lib{64}/egl/libGLESv1_CM_mesa.so'
+-$(eval $(call mesa3d-lib,libGLESv1_CM_mesa,.so.1,egl,MESA3D_LIBGLESV1_BIN))
+-# Module 'libGLESv2_mesa', produces '/vendor/lib{64}/egl/libGLESv2_mesa.so'
+-$(eval $(call mesa3d-lib,libGLESv2_mesa,.so.2,egl,MESA3D_LIBGLESV2_BIN))
+-endif
+-
+-# Modules 'vulkan.{driver_name}', produces '/vendor/lib{64}/hw/vulkan.{driver_name}.so' HAL
+-$(foreach driver,$(BOARD_MESA3D_VULKAN_DRIVERS), \
+-    $(eval $(call mesa3d-lib,vulkan.$(MESA_VK_LIB_SUFFIX_$(driver)),.so.0,hw,MESA3D_VULKAN_$(driver)_BIN)))
+-
+-ifneq ($(filter true, $(BOARD_MESA3D_BUILD_LIBGBM)),)
+-# Modules 'libgbm', produces '/vendor/lib{64}/libgbm.so'
+-$(eval $(call mesa3d-lib,$(MESA_LIBGBM_NAME),.so.1,,MESA3D_LIBGBM_BIN,$(MESA3D_TOP)/src/gbm/main))
+-endif
++# Give the replacements private build-module names so they cannot collide with
++# reDroid's libEGL_mesa and libgallium_dri prebuilts. Packaging deliberately
++# installs them at the normal vendor filenames inside the runtime overlay.
++#
++# The loader and the Gallium driver exchange private Mesa interfaces and refuse
++# a mismatched pair: pointing this loader at reDroid's prebuilt driver fails in
++# eglInitialize. They are therefore built from one Meson run and must ship
++# together.
++$(eval $(call mesa3d-lib,libEGL_mesa_rm_preserved,.so.1,egl,MESA3D_LIBEGL_BIN))
++$(eval $(call mesa3d-lib,libgallium_dri_rm_preserved,.so.0,dri,MESA3D_GALLIUM_DRI_BIN))
++# The whole Mesa set must come from one build, not just the loader and driver.
++# The megadriver resolves its _glapi symbols against libglapi when it is
++# dlopened, and the GLES client libraries dispatch through that same libglapi.
++# Mixing a locally built driver with the base's libglapi makes the driver fail
++# to load; Mesa then reports "Failed to open any DRM device", eglInitialize
++# fails, and SurfaceFlinger aborts with "no suitable EGLConfig found".
++$(eval $(call mesa3d-lib,libglapi_rm_preserved,.so.0,,MESA3D_LIBGLAPI_BIN))
++$(eval $(call mesa3d-lib,libGLESv1_CM_mesa_rm_preserved,.so.1,egl,MESA3D_LIBGLESV1_BIN))
++$(eval $(call mesa3d-lib,libGLESv2_mesa_rm_preserved,.so.2,egl,MESA3D_LIBGLESV2_BIN))
++
++BOARD_MESA3D_GALLIUM_DRIVERS := $(_RM_SAVED_MESA3D_GALLIUM_DRIVERS)
++BOARD_MESA3D_VULKAN_DRIVERS := $(_RM_SAVED_MESA3D_VULKAN_DRIVERS)
++BOARD_MESA3D_BUILD_LIBGBM := $(_RM_SAVED_MESA3D_BUILD_LIBGBM)
+ 
+ #-------------------------------------------------------------------------------
+-
+-endif
+diff -ruN '--exclude=.remarkable-android-preserved-egl' mesa-pristine/android/mesa3d_cross.mk mesa-b3/android/mesa3d_cross.mk
+--- a/android/mesa3d_cross.mk	2024-05-22 18:48:39.000000000 +0200
++++ b/android/mesa3d_cross.mk	2026-08-11 02:15:58.305112713 +0200
+@@ -64,8 +64,11 @@
+ MESON_GEN_FILES_TARGET                   := $(MESON_GEN_DIR)/.timestamp
+ 
+ MESA3D_GALLIUM_DRI_DIR                   := $(MESON_OUT_DIR)/install/usr/local/lib/dri
+-$(M_TARGET_PREFIX)MESA3D_GALLIUM_DRI_BIN := $(MESON_OUT_DIR)/install/usr/local/lib/libgallium_dri.so
+-$(M_TARGET_PREFIX)MESA3D_LIBEGL_BIN      := $(MESON_OUT_DIR)/install/usr/local/lib/libEGL.so.1.0.0
++# install_megadrivers.py installs the single Gallium megadriver into
++# lib/dri/ under every driver name it serves; nothing is left at
++# lib/libgallium_dri.so, so package the etnaviv name this board builds.
++$(M_TARGET_PREFIX)MESA3D_GALLIUM_DRI_BIN := $(MESON_OUT_DIR)/install/usr/local/lib/dri/etnaviv_dri.so
++$(M_TARGET_PREFIX)MESA3D_LIBEGL_BIN      := $(MESON_OUT_DIR)/install/usr/local/lib/libEGL_mesa.so.1.0.0
+ $(M_TARGET_PREFIX)MESA3D_LIBGLESV1_BIN   := $(MESON_OUT_DIR)/install/usr/local/lib/libGLESv1_CM.so.1.1.0
+ $(M_TARGET_PREFIX)MESA3D_LIBGLESV2_BIN   := $(MESON_OUT_DIR)/install/usr/local/lib/libGLESv2.so.2.0.0
+ $(M_TARGET_PREFIX)MESA3D_LIBGLAPI_BIN    := $(MESON_OUT_DIR)/install/usr/local/lib/libglapi.so.0.0.0
+@@ -79,12 +82,13 @@
+     $($(M_TARGET_PREFIX)MESA3D_LIBGLAPI_BIN)  \
+ 
+ MESON_GEN_NINJA := \
+-	cd $(MESON_OUT_DIR) && PATH=/usr/bin:/usr/local/bin:$$PATH meson ./build     \
++	cd $(MESON_OUT_DIR) && PATH=/usr/bin:/bin:$(dir $(RM_ANDROID_NINJA_BIN)) $(RM_ANDROID_MESON_BIN) ./build \
+ 	--cross-file $(call relative-to-absolute,$(MESON_GEN_DIR))/aosp_cross        \
+ 	--buildtype=release                                                          \
+ 	-Ddri-search-path=/vendor/$(MESA3D_LIB_DIR)/dri                              \
+ 	-Dplatforms=android                                                          \
+-	-Dplatform-sdk-version=$(PLATFORM_SDK_VERSION)                               \
++	-Dplatform-sdk-version=33                                                    \
++	-Degl-lib-suffix=_mesa                                                       \
+ 	-Dgallium-drivers=$(subst $(space),$(comma),$(BOARD_MESA3D_GALLIUM_DRIVERS)) \
+ 	-Dvulkan-drivers=$(subst $(space),$(comma),$(subst radeon,amd,$(BOARD_MESA3D_VULKAN_DRIVERS)))   \
+ 	-Dgbm=enabled                                                                \
+@@ -95,7 +99,10 @@
+ 	-Dandroid-libbacktrace=disabled                                              \
+ 	$(BOARD_MESA3D_MESON_ARGS)                                                   \
+ 
+-MESON_BUILD := PATH=/usr/bin:/bin:/sbin:$$PATH ninja -C $(MESON_OUT_DIR)/build
++# The EGL loader and the pinned reDroid DRI modules exchange private Mesa
++# interfaces and deliberately reject a different build identity.  Keep the
++# side-built loader on the exact identity embedded in those 24.0.8 modules.
++MESON_BUILD := MESA_GIT_SHA1_OVERRIDE=441f064c1c PATH=/usr/bin:/bin:$(dir $(RM_ANDROID_NINJA_BIN)) M4=$(dir $(RM_ANDROID_NINJA_BIN))m4 $(RM_ANDROID_NINJA_BIN) -C $(MESON_OUT_DIR)/build
+ 
+ $(MESON_GEN_FILES_TARGET): MESON_CPU_FAMILY := $(subst arm64,aarch64,$(TARGET_$(M_TARGET_PREFIX)ARCH))
+ 
+diff -ruN '--exclude=.remarkable-android-preserved-egl' mesa-pristine/src/egl/drivers/dri2/egl_dri2.h mesa-b3/src/egl/drivers/dri2/egl_dri2.h
+--- a/src/egl/drivers/dri2/egl_dri2.h	2024-05-22 18:48:39.000000000 +0200
++++ b/src/egl/drivers/dri2/egl_dri2.h	2026-08-11 02:15:58.305250397 +0200
+@@ -314,6 +314,21 @@
+ 
+ #ifdef HAVE_ANDROID_PLATFORM
+    struct u_gralloc *gralloc;
++   /* Preserved-content carry-over across EGL window-surface recreation on
++    * the same ANativeWindow. Incremental renderers (Airspace) tear their
++    * surface down on relayout and re-render only new damage into the fresh
++    * one, trusting the consumer-side latch to keep the old pixels; the first
++    * queued frame of the new surface would otherwise replace the latched
++    * complete frame with a partial one. droid_destroy_surface stashes the
++    * preserved front image here; droid_create_surface re-adopts it so the
++    * lazy blit seeds the recreated surface's first buffer. Guarded by the
++    * display lock (surface create/destroy run under it). */
++   struct droid_preserved_handoff {
++      struct ANativeWindow *window;
++      __DRIimage *image;
++      struct AHardwareBuffer *buffer;
++      int width, height, format;
++   } preserved_handoff[4];
+    /* gralloc vendor usage bit for front rendering */
+    uint32_t front_rendering_usage;
+ #endif
+@@ -393,6 +408,30 @@
+    __DRIimage *dri_image_back;
+    __DRIimage *dri_image_front;
+ 
++   /*
++    * EGL_BUFFER_PRESERVED requires the next back buffer to start with the
++    * latest complete color image even when ANativeWindow rotates slots.
++    * Keep an image reference (and the matching native-buffer lifetime) to
++    * the last queued frame so platform_android can GPU-blit it into a
++    * different slot before returning from eglSwapBuffers.
++    */
++   __DRIimage *preserved_image;
++   struct AHardwareBuffer *preserved_buffer;
++   int preserved_width;
++   int preserved_height;
++   int preserved_format;
++   bool preserved_blit_logged;
++   /* The freshly dequeued back buffer received the preserved-content blit
++    * (or provably needs none). Reset on every dequeue; checked lazily on the
++    * first buffer acquisition of a frame so eglSwapBuffers never has to hold
++    * a second slot - an eager dequeue there can block the producer behind a
++    * slow consumer and stall incremental renderers mid-walk. */
++   bool preserved_back_prepared;
++   uint8_t preserved_lazy_events;
++   bool preserved_probe_logged;
++   bool preserved_save_logged;
++   bool preserved_same_slot_logged;
++
+    /* Used to record all the buffers created by ANativeWindow and their ages.
+     * Allocate number of color_buffers based on query to android bufferqueue
+     * and save color_buffers_count.
+diff -ruN '--exclude=.remarkable-android-preserved-egl' mesa-pristine/src/egl/drivers/dri2/platform_android.c mesa-b3/src/egl/drivers/dri2/platform_android.c
+--- a/src/egl/drivers/dri2/platform_android.c	2024-05-22 18:48:39.000000000 +0200
++++ b/src/egl/drivers/dri2/platform_android.c	2026-08-11 02:15:58.305423907 +0200
+@@ -33,6 +33,8 @@
+ #include <fcntl.h>
+ #include <stdbool.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <xf86drm.h>
+ #include <cutils/properties.h>
+ #include <drm-uapi/drm_fourcc.h>
+@@ -146,6 +148,120 @@
+    dri2_surf->in_fence_fd = -1;
+ }
+ 
++static void
++droid_release_preserved_image(struct dri2_egl_surface *dri2_surf)
++{
++   struct dri2_egl_display *dri2_dpy =
++      dri2_egl_display(dri2_surf->base.Resource.Display);
++
++   if (dri2_surf->preserved_image) {
++      dri2_dpy->image->destroyImage(dri2_surf->preserved_image);
++      dri2_surf->preserved_image = NULL;
++   }
++
++#if ANDROID_API_LEVEL >= 26
++   if (dri2_surf->preserved_buffer) {
++      AHardwareBuffer_release(dri2_surf->preserved_buffer);
++   }
++#endif
++   dri2_surf->preserved_buffer = NULL;
++   dri2_surf->preserved_width = 0;
++   dri2_surf->preserved_height = 0;
++   dri2_surf->preserved_format = 0;
++}
++
++static void
++droid_stash_preserved_handoff(_EGLDisplay *disp,
++                              struct dri2_egl_surface *dri2_surf)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++   const unsigned count = sizeof(dri2_dpy->preserved_handoff) /
++                          sizeof(dri2_dpy->preserved_handoff[0]);
++
++   if (dri2_surf->base.Type != EGL_WINDOW_BIT || !dri2_surf->window ||
++       dri2_surf->base.SwapBehavior != EGL_BUFFER_PRESERVED ||
++       !dri2_surf->preserved_image)
++      return;
++
++   struct droid_preserved_handoff *slot = NULL;
++   for (unsigned i = 0; i < count; i++) {
++      if (dri2_dpy->preserved_handoff[i].window == dri2_surf->window) {
++         slot = &dri2_dpy->preserved_handoff[i];
++         break;
++      }
++   }
++   if (!slot) {
++      for (unsigned i = 0; i < count; i++) {
++         if (!dri2_dpy->preserved_handoff[i].window) {
++            slot = &dri2_dpy->preserved_handoff[i];
++            break;
++         }
++      }
++   }
++   if (!slot)
++      slot = &dri2_dpy->preserved_handoff[0];
++
++   if (slot->image)
++      dri2_dpy->image->destroyImage(slot->image);
++#if ANDROID_API_LEVEL >= 26
++   if (slot->buffer)
++      AHardwareBuffer_release(slot->buffer);
++#endif
++
++   slot->window = dri2_surf->window;
++   slot->image = dri2_surf->preserved_image;
++   slot->buffer = dri2_surf->preserved_buffer;
++   slot->width = dri2_surf->preserved_width;
++   slot->height = dri2_surf->preserved_height;
++   slot->format = dri2_surf->preserved_format;
++
++   /* References moved into the handoff slot; keep release() a no-op. */
++   dri2_surf->preserved_image = NULL;
++   dri2_surf->preserved_buffer = NULL;
++
++   _eglLog(_EGL_WARNING, "RM preserved handoff stash window=%p (%dx%d)",
++           (void *)slot->window, slot->width, slot->height);
++}
++
++static void
++droid_adopt_preserved_handoff(_EGLDisplay *disp,
++                              struct dri2_egl_surface *dri2_surf)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++   const unsigned count = sizeof(dri2_dpy->preserved_handoff) /
++                          sizeof(dri2_dpy->preserved_handoff[0]);
++
++   if (dri2_surf->base.SwapBehavior != EGL_BUFFER_PRESERVED)
++      return;
++
++   for (unsigned i = 0; i < count; i++) {
++      struct droid_preserved_handoff *slot = &dri2_dpy->preserved_handoff[i];
++      if (slot->window != dri2_surf->window)
++         continue;
++      dri2_surf->preserved_image = slot->image;
++      dri2_surf->preserved_buffer = slot->buffer;
++      dri2_surf->preserved_width = slot->width;
++      dri2_surf->preserved_height = slot->height;
++      dri2_surf->preserved_format = slot->format;
++      memset(slot, 0, sizeof(*slot));
++      _eglLog(_EGL_WARNING, "RM preserved handoff adopt window=%p (%dx%d)",
++              (void *)dri2_surf->window, dri2_surf->preserved_width,
++              dri2_surf->preserved_height);
++      return;
++   }
++}
++
++static bool
++droid_preserved_blit_enabled(void)
++{
++   char value[PROPERTY_VALUE_MAX];
++
++   /* A process restart is enough to apply this diagnostic kill switch. */
++   property_get("debug.rm.egl.preserved_blit", value, "1");
++   return strcmp(value, "0") != 0 && strcmp(value, "false") != 0 &&
++          strcmp(value, "off") != 0;
++}
++
+ static EGLBoolean
+ droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
+ {
+@@ -160,6 +276,9 @@
+    validate_fence_fd(fence_fd);
+ 
+    dri2_surf->in_fence_fd = fence_fd;
++   /* A fresh slot arrived; the lazy preserved-content blit has not run for
++    * it yet. */
++   dri2_surf->preserved_back_prepared = false;
+ 
+    /* Record all the buffers created by ANativeWindow and update back buffer
+     * for updating buffer's age in swap_buffers.
+@@ -303,6 +422,23 @@
+                           native_window))
+       goto cleanup_surface;
+ 
++   /*
++    * EGL leaves the initial EGL_SWAP_BEHAVIOR to the implementation. Default
++    * window surfaces to EGL_BUFFER_PRESERVED whenever the config advertises
++    * the bit: engines built against drivers whose windows effectively
++    * preserve (SwiftShader) assume this without ever calling
++    * eglSurfaceAttrib, and rotate ANativeWindow slots with naive
++    * accumulated-content expectations otherwise. Clients that want the
++    * cheaper discard semantics (HWUI in preserved mode) still set
++    * EGL_BUFFER_DESTROYED explicitly, which is honoured unchanged. The same
++    * runtime kill switch that gates the preservation blit applies, so one
++    * property disables the whole mechanism.
++    */
++   if (type == EGL_WINDOW_BIT &&
++       (dri2_surf->base.Config->SurfaceType & EGL_SWAP_BEHAVIOR_PRESERVED_BIT) &&
++       droid_preserved_blit_enabled())
++      dri2_surf->base.SwapBehavior = EGL_BUFFER_PRESERVED;
++
+    if (type == EGL_WINDOW_BIT) {
+       int format;
+       int buffer_count;
+@@ -324,8 +460,28 @@
+          goto cleanup_surface;
+       }
+ 
+-      /* Required buffer caching slots. */
++      /* Required buffer caching slots.
++       *
++       * Mesa's minimum (min_undequeued + 2) leaves a progressive renderer
++       * one slot short: a TextureView consumer holds the latched buffer
++       * until HWUI draws again, so a producer that keeps rendering after
++       * its first queue blocks in dequeueBuffer until some unrelated input
++       * causes a redraw. Airspace's tile walker stalls exactly there,
++       * leaving the page partially rendered until a tap/stroke releases a
++       * buffer. Give the queue configurable headroom (default one extra
++       * slot, ~13 MB at 1618x1804) so the walker can keep working.
++       */
+       buffer_count = min_undequeued_buffers + 2;
++      {
++         char value[PROPERTY_VALUE_MAX];
++         property_get("debug.rm.egl.extra_buffers", value, "1");
++         int extra = atoi(value);
++         if (extra < 0)
++            extra = 0;
++         if (extra > 3)
++            extra = 3;
++         buffer_count += extra;
++      }
+ 
+       dri2_surf->color_buffers =
+          calloc(buffer_count, sizeof(*dri2_surf->color_buffers));
+@@ -372,6 +528,7 @@
+    if (window) {
+       ANativeWindow_acquire(window);
+       dri2_surf->window = window;
++      droid_adopt_preserved_handoff(disp, dri2_surf);
+    }
+ 
+    return &dri2_surf->base;
+@@ -406,6 +563,8 @@
+    struct dri2_egl_surface *dri2_surf = dri2_egl_surface(surf);
+ 
+    dri2_egl_surface_free_local_buffers(dri2_surf);
++   droid_stash_preserved_handoff(disp, dri2_surf);
++   droid_release_preserved_image(dri2_surf);
+ 
+    if (dri2_surf->base.Type == EGL_WINDOW_BIT) {
+       if (dri2_surf->buffer)
+@@ -509,13 +668,21 @@
+    return 0;
+ }
+ 
++static void
++droid_lazy_preserve_back_buffer(struct dri2_egl_surface *dri2_surf);
++
+ static int
+ get_back_bo(struct dri2_egl_surface *dri2_surf)
+ {
+    _EGLDisplay *disp = dri2_surf->base.Resource.Display;
+ 
+-   if (dri2_surf->dri_image_back)
++   if (dri2_surf->dri_image_back) {
++      /* Buffer already acquired this frame, but the preserved-content blit
++       * may still be pending (first acquisition can happen without a
++       * current context). */
++      droid_lazy_preserve_back_buffer(dri2_surf);
+       return 0;
++   }
+ 
+    if (dri2_surf->base.Type == EGL_WINDOW_BIT) {
+       if (!dri2_surf->buffer) {
+@@ -532,6 +699,8 @@
+ 
+       handle_in_fence_fd(dri2_surf, dri2_surf->dri_image_back);
+ 
++      droid_lazy_preserve_back_buffer(dri2_surf);
++
+    } else if (dri2_surf->base.Type == EGL_PBUFFER_BIT) {
+       /* The EGL 1.5 spec states that pbuffers are single-buffered.
+        * Specifically, the spec states that they have a back buffer but no front
+@@ -556,6 +725,135 @@
+    return 0;
+ }
+ 
++static EGLBoolean
++droid_save_preserved_image(struct dri2_egl_surface *dri2_surf)
++{
++   _EGLDisplay *disp = dri2_surf->base.Resource.Display;
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++
++   if (!dri2_surf->buffer)
++      return EGL_TRUE;
++
++   if (!dri2_surf->preserved_save_logged) {
++      _eglLog(_EGL_WARNING,
++              "RM preserved save surface=%p buffer=%p size=%dx%d format=%d",
++              (void *)dri2_surf, (void *)dri2_surf->buffer,
++              dri2_surf->buffer->width, dri2_surf->buffer->height,
++              dri2_surf->buffer->format);
++      dri2_surf->preserved_save_logged = true;
++   }
++
++   if (!dri2_surf->dri_image_back && get_back_bo(dri2_surf) < 0)
++      return EGL_FALSE;
++
++   __DRIimage *image =
++      dri2_dpy->image->dupImage(dri2_surf->dri_image_back, NULL);
++   if (!image) {
++      _eglLog(_EGL_WARNING, "failed to retain preserved Android back buffer");
++      return EGL_FALSE;
++   }
++
++   struct AHardwareBuffer *buffer =
++      ANativeWindowBuffer_getHardwareBuffer(dri2_surf->buffer);
++#if ANDROID_API_LEVEL >= 26
++   AHardwareBuffer_acquire(buffer);
++#endif
++
++   droid_release_preserved_image(dri2_surf);
++   dri2_surf->preserved_image = image;
++   dri2_surf->preserved_buffer = buffer;
++   dri2_surf->preserved_width = dri2_surf->buffer->width;
++   dri2_surf->preserved_height = dri2_surf->buffer->height;
++   dri2_surf->preserved_format = dri2_surf->buffer->format;
++   return EGL_TRUE;
++}
++
++/*
++ * Lazily seed a freshly dequeued back buffer with the preserved front
++ * content. Runs from the buffer-acquisition path (get_back_bo) on the first
++ * use after a dequeue, where the rendering context is naturally current and
++ * the producer already owns the slot - never from eglSwapBuffers: an eager
++ * second dequeue there can block the producer behind a slow consumer (a
++ * latched TextureView plus a queued frame exhausts a triple queue) and
++ * stalls incremental renderers mid-walk. Both buffer and dri_image_back are
++ * valid when this runs.
++ */
++static void
++droid_lazy_preserve_back_buffer(struct dri2_egl_surface *dri2_surf)
++{
++   _EGLDisplay *disp = dri2_surf->base.Resource.Display;
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++
++   if (dri2_surf->base.SwapBehavior == EGL_BUFFER_PRESERVED &&
++       dri2_surf->preserved_lazy_events < 16) {
++      ++dri2_surf->preserved_lazy_events;
++      _eglLog(_EGL_WARNING,
++              "RM lazy-check#%u surface=%p prepared=%d behavior=0x%x img=%p ctx=%p buf=%p",
++              dri2_surf->preserved_lazy_events, (void *)dri2_surf,
++              dri2_surf->preserved_back_prepared,
++              dri2_surf->base.SwapBehavior, (void *)dri2_surf->preserved_image,
++              (void *)_eglGetCurrentContext(), (void *)dri2_surf->buffer);
++   }
++   if (dri2_surf->preserved_back_prepared ||
++       dri2_surf->base.SwapBehavior != EGL_BUFFER_PRESERVED ||
++       !dri2_surf->preserved_image)
++      return;
++
++   struct AHardwareBuffer *back_buffer =
++      ANativeWindowBuffer_getHardwareBuffer(dri2_surf->buffer);
++   if (back_buffer == dri2_surf->preserved_buffer) {
++      if (!dri2_surf->preserved_same_slot_logged) {
++         _eglLog(_EGL_WARNING,
++                 "RM preserved next slot already current surface=%p buffer=%p",
++                 (void *)dri2_surf, (void *)back_buffer);
++         dri2_surf->preserved_same_slot_logged = true;
++      }
++      if (dri2_surf->back)
++         dri2_surf->back->age = 1;
++      dri2_surf->preserved_back_prepared = true;
++      return;
++   }
++
++   if (dri2_surf->buffer->width != dri2_surf->preserved_width ||
++       dri2_surf->buffer->height != dri2_surf->preserved_height ||
++       dri2_surf->buffer->format != dri2_surf->preserved_format) {
++      /* Native-window resize/reformat starts a new preservation history. */
++      _eglLog(_EGL_WARNING,
++              "RM lazy-preserve RESIZE drop surface=%p %dx%d fmt=%d -> %dx%d fmt=%d",
++              (void *)dri2_surf, dri2_surf->preserved_width,
++              dri2_surf->preserved_height, dri2_surf->preserved_format,
++              dri2_surf->buffer->width, dri2_surf->buffer->height,
++              dri2_surf->buffer->format);
++      droid_release_preserved_image(dri2_surf);
++      dri2_surf->preserved_back_prepared = true;
++      return;
++   }
++
++   _EGLContext *ctx = _eglGetCurrentContext();
++   if (!ctx || !dri2_dpy->image->blitImage) {
++      /* No context on this acquisition (external query): stay unprepared so
++       * the first draw-time acquisition performs the blit instead. */
++      return;
++   }
++
++   struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
++   dri2_dpy->image->blitImage(
++      dri2_ctx->dri_context, dri2_surf->dri_image_back,
++      dri2_surf->preserved_image, 0, 0, dri2_surf->preserved_width,
++      dri2_surf->preserved_height, 0, 0, dri2_surf->preserved_width,
++      dri2_surf->preserved_height, __BLIT_FLAG_FLUSH);
++   if (dri2_surf->back)
++      dri2_surf->back->age = 1;
++   dri2_surf->preserved_back_prepared = true;
++   if (!dri2_surf->preserved_blit_logged) {
++      _eglLog(_EGL_WARNING,
++              "RM Android EGL preserved-buffer GPU blit active surface=%p (%dx%d)",
++              (void *)dri2_surf, dri2_surf->preserved_width,
++              dri2_surf->preserved_height);
++      dri2_surf->preserved_blit_logged = true;
++   }
++}
++
+ /* Some drivers will pass multiple bits in buffer_mask.
+  * For such case, will go through all the bits, and
+  * will not return error when unsupported buffer is requested, only
+@@ -659,14 +957,37 @@
+    dri2_flush_drawable_for_swapbuffers_flags(disp, draw,
+                                              __DRI2_NOTHROTTLE_SWAPBUFFER);
+ 
++   const bool preserve = draw->SwapBehavior == EGL_BUFFER_PRESERVED;
++   if (!dri2_surf->preserved_probe_logged) {
++      _eglLog(_EGL_WARNING,
++              "RM preserved swap surface=%p behavior=0x%x preserve=%d buffer=%p",
++              (void *)dri2_surf, draw->SwapBehavior, preserve,
++              (void *)dri2_surf->buffer);
++      dri2_surf->preserved_probe_logged = true;
++   }
++   if (!preserve) {
++      droid_release_preserved_image(dri2_surf);
++   } else if (!droid_save_preserved_image(dri2_surf)) {
++      _eglError(EGL_BAD_ALLOC, "droid_swap_buffers: preserve source");
++      return EGL_FALSE;
++   }
++
+    /* dri2_surf->buffer can be null even when no error has occurred. For
+     * example, if the user has called no GL rendering commands since the
+     * previous eglSwapBuffers, then the driver may have not triggered
+     * a callback to ANativeWindow_dequeueBuffer, in which case
+     * dri2_surf->buffer remains null.
+     */
+-   if (dri2_surf->buffer)
++   if (dri2_surf->buffer) {
+       droid_window_enqueue_buffer(disp, dri2_surf);
++      /*
++       * The next slot is NOT dequeued here. Preservation is applied lazily
++       * by droid_lazy_preserve_back_buffer when the producer next acquires
++       * a back buffer: an eager dequeue inside eglSwapBuffers can block
++       * behind a slow consumer (latched TextureView + queued frame exhausts
++       * a triple queue) and stall incremental renderers mid-walk.
++       */
++   }
+ 
+    dri2_dpy->flush->invalidate(dri2_surf->dri_drawable);
+ 
+@@ -835,7 +1156,12 @@
+       if (visuals[i].format == HAL_PIXEL_FORMAT_BGRA_8888 && has_rgba)
+          continue;
+       for (int j = 0; dri2_dpy->driver_configs[j]; j++) {
+-         const EGLint surface_type = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
++         EGLint surface_type = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
++         if (droid_preserved_blit_enabled() &&
++             dri2_dpy->image->base.version >= 9 &&
++             dri2_dpy->image->dupImage && dri2_dpy->image->blitImage) {
++            surface_type |= EGL_SWAP_BEHAVIOR_PRESERVED_BIT;
++         }
+ 
+          const EGLint config_attrs[] = {
+             EGL_NATIVE_VISUAL_ID,
+@@ -1124,6 +1450,32 @@
+       dev_list = _eglDeviceNext(dev_list);
+    }
+ 
++   /* A wrapped Android application is exec'd after Zygote has entered the
++    * per-app mount namespace.  The curated render node remains available,
++    * but libdrm's sysfs-based device enumeration can legitimately return no
++    * devices there.  Open the render-only node explicitly as a fallback; the
++    * subsequent DRI probe still verifies that a compatible driver and screen
++    * can actually be created. */
++   if (dri2_dpy->fd_render_gpu < 0 && !swrast) {
++      char render_node[PROPERTY_VALUE_MAX];
++
++      property_get("debug.rm.egl.render_node", render_node,
++                   "/dev/dri/renderD128");
++      if (render_node[0] != '\0') {
++         dri2_dpy->fd_render_gpu = loader_open_device(render_node);
++         if (dri2_dpy->fd_render_gpu >= 0) {
++            if (droid_probe_device(disp, false)) {
++               _eglLog(_EGL_WARNING,
++                       "Android EGL using explicit render node %s",
++                       render_node);
++            } else {
++               close(dri2_dpy->fd_render_gpu);
++               dri2_dpy->fd_render_gpu = -1;
++            }
++         }
++      }
++   }
++
+    if (dri2_dpy->fd_render_gpu < 0) {
+       _eglLog(_EGL_WARNING, "Failed to open %s DRM device",
+               vendor_name ? "desired" : "any");
+diff -ruN '--exclude=.remarkable-android-preserved-egl' mesa-pristine/src/gallium/drivers/etnaviv/etnaviv_state.c mesa-b3/src/gallium/drivers/etnaviv/etnaviv_state.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_state.c	2024-05-22 18:48:39.000000000 +0200
++++ b/src/gallium/drivers/etnaviv/etnaviv_state.c	2026-08-11 02:15:58.305671944 +0200
+@@ -135,6 +135,37 @@
+ {
+    struct etna_context *ctx = etna_context(pctx);
+    struct etna_screen *screen = ctx->screen;
++
++   /*
++    * reMarkable: resolve an imported render target as soon as rendering to it
++    * ends.
++    *
++    * Resources imported from an ANativeWindow buffer keep a separate tiled
++    * render target (rsc->render); the resolve back into the shared linear
++    * buffer is queued in ctx->flush_resources and only performed when the
++    * context is flushed. A producer that renders tiles into such buffers and
++    * publishes them without calling glFlush/eglSwapBuffers (Airspace's canvas
++    * does exactly this) therefore hands the consumer a buffer whose contents
++    * were never resolved, and the missing regions only appear once some
++    * unrelated event flushes the context.
++    *
++    * Flushing when the render target changes away from an imported resource
++    * costs one flush per published buffer instead of the one-per-primitive
++    * that ETNA_MESA_DEBUG=flush_all imposes, and keeps the ordering guarantee
++    * the producer assumes.
++    */
++   if (ctx->framebuffer_s.nr_cbufs > 0) {
++      struct etna_surface *old_cbuf = etna_surface(ctx->framebuffer_s.cbufs[0]);
++      const bool same_target =
++         fb->nr_cbufs > 0 && fb->cbufs[0] == ctx->framebuffer_s.cbufs[0];
++
++      if (old_cbuf && !same_target) {
++         struct etna_resource *old_rsc = etna_resource(old_cbuf->prsc);
++
++         if (old_rsc->render && !old_rsc->explicit_flush)
++            pctx->flush(pctx, NULL, 0);
++      }
++   }
+    struct compiled_framebuffer_state *cs = &ctx->framebuffer;
+    int nr_samples_color = -1;
+    int nr_samples_depth = -1;

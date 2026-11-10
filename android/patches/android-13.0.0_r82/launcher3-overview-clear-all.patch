@@ -1,0 +1,104 @@
+diff --git a/quickstep/res/layout/overview_actions_container.xml b/quickstep/res/layout/overview_actions_container.xml
+index 0fda0bf..b8ca08b 100644
+--- a/quickstep/res/layout/overview_actions_container.xml
++++ b/quickstep/res/layout/overview_actions_container.xml
+@@ -40,6 +40,18 @@
+             android:text="@string/action_screenshot"
+             android:theme="@style/ThemeControlHighlightWorkspaceColor" />
+ 
++        <Space
++            android:layout_width="@dimen/overview_actions_button_spacing"
++            android:layout_height="1dp" />
++
++        <Button
++            android:id="@+id/action_clear_all"
++            style="@style/OverviewActionButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/recents_clear_all"
++            android:theme="@style/ThemeControlHighlightWorkspaceColor" />
++
+         <Space
+             android:id="@+id/action_split_space"
+             android:layout_width="@dimen/overview_actions_button_spacing"
+@@ -68,4 +80,4 @@
+             android:visibility="gone" />
+     </LinearLayout>
+ 
+-</com.android.quickstep.views.OverviewActionsView>
+\ No newline at end of file
++</com.android.quickstep.views.OverviewActionsView>
+diff --git a/quickstep/src/com/android/quickstep/views/OverviewActionsView.java b/quickstep/src/com/android/quickstep/views/OverviewActionsView.java
+index e47c089..a7ab9ec 100644
+--- a/quickstep/src/com/android/quickstep/views/OverviewActionsView.java
++++ b/quickstep/src/com/android/quickstep/views/OverviewActionsView.java
+@@ -28,6 +28,7 @@ import android.widget.FrameLayout;
+ import androidx.annotation.IntDef;
+ import androidx.annotation.Nullable;
+ 
++import com.android.launcher3.BaseDraggingActivity;
+ import com.android.launcher3.DeviceProfile;
+ import com.android.launcher3.Insettable;
+ import com.android.launcher3.R;
+@@ -96,6 +97,7 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
+     public static final int FLAG_SINGLE_TASK = 1 << 0;
+ 
+     private MultiValueAlpha mMultiValueAlpha;
++    private Button mClearAllButton;
+     private Button mSplitButton;
+ 
+     @ActionsHiddenFlags
+@@ -136,6 +138,8 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
+         mMultiValueAlpha.setUpdateVisibility(true);
+ 
+         findViewById(R.id.action_screenshot).setOnClickListener(this);
++        mClearAllButton = findViewById(R.id.action_clear_all);
++        mClearAllButton.setOnClickListener(this);
+         mSplitButton = findViewById(R.id.action_split);
+         mSplitButton.setOnClickListener(this);
+     }
+@@ -151,10 +155,16 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
+ 
+     @Override
+     public void onClick(View view) {
++        int id = view.getId();
++        if (id == R.id.action_clear_all) {
++            BaseDraggingActivity activity = BaseDraggingActivity.fromContext(getContext());
++            RecentsView<?, ?> recentsView = activity.getOverviewPanel();
++            recentsView.dismissAllTasks();
++            return;
++        }
+         if (mCallbacks == null) {
+             return;
+         }
+-        int id = view.getId();
+         if (id == R.id.action_screenshot) {
+             mCallbacks.onScreenshot();
+         } else if (id == R.id.action_split) {
+@@ -201,6 +211,9 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
+         }
+         boolean isEnabled = (mDisabledFlags & ~DISABLED_ROTATED) == 0;
+         LayoutUtils.setViewEnabled(this, isEnabled);
++        // Clearing the task list does not depend on the selected task having a
++        // thumbnail. Keep it disabled only while the list itself is scrolling.
++        mClearAllButton.setEnabled((mDisabledFlags & DISABLED_SCROLLING) == 0);
+         updateSplitButtonEnabledState();
+     }
+ 
+diff --git a/quickstep/src/com/android/quickstep/views/RecentsView.java b/quickstep/src/com/android/quickstep/views/RecentsView.java
+index 904537f..e9715ca 100644
+--- a/quickstep/src/com/android/quickstep/views/RecentsView.java
++++ b/quickstep/src/com/android/quickstep/views/RecentsView.java
+@@ -3973,6 +3973,12 @@ public abstract class RecentsView<ACTIVITY_TYPE extends StatefulActivity<STATE_T
+ 
+     @SuppressWarnings("unused")
+     private void dismissAllTasks(View view) {
++        dismissAllTasks();
++    }
++
++    /** Dismisses every task from either the end-of-list control or the fixed
++     * overview action row. Both entry points intentionally share this path. */
++    public void dismissAllTasks() {
+         runDismissAnimation(createAllTasksDismissAnimation(DISMISS_TASK_DURATION));
+         mActivity.getStatsLogManager().logger().log(LAUNCHER_TASK_CLEAR_ALL);
+     }

@@ -1,0 +1,4 @@
+<!-- Shadows the base image's IWifi vintf fragment with a declaration-free
+     manifest; see android.hardware.wifi@1.0-service.disabled.rc. -->
+<manifest version="1.0" type="device">
+</manifest>

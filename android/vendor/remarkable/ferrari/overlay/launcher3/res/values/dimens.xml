@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Navigation button spacing in the Launcher3 QuickStep taskbar.
+
+     Only the gap between the buttons is touched. Do NOT override
+     taskbar_button_margin_6_5 (the cluster's end margin): DeviceProfile reuses
+     it as inlineNavButtonsEndSpacingPx, and a large value shrinks the hotseat
+     until numShownHotseatIcons reaches 1, at which point
+     calculateHotseatBorderSpace divides by (numShownHotseatIcons - 1) and
+     Launcher3 dies with ArithmeticException on every boot — taking the taskbar,
+     and therefore the whole navigation bar, with it. A 430dp value does
+     exactly that.
+
+     Centring the cluster is consequently not safely expressible through this
+     dimension. The alignment itself is hardcoded to Gravity.END in
+     NavbarButtonsViewController, so it needs either an overlaid
+     taskbar_nav_button layout carrying its own margins, or a pinned patch. -->
+<resources>
+    <!-- Was 24dp; tripled. The real gap equals this value exactly, because the
+         controller applies half of it to each facing edge. -->
+    <dimen name="taskbar_button_space_inbetween">72dp</dimen>
+</resources>

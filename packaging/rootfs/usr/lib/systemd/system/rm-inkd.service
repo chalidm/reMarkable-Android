@@ -1,0 +1,26 @@
+[Unit]
+Description=Paper Pro predictive ink bridge
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+After=rm-android-displayd.service systemd-udev-settle.service
+Before=rm-android-container.service
+Requires=rm-android-displayd.service
+StartLimitIntervalSec=120
+StartLimitBurst=3
+StartLimitAction=reboot
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/rm-inkd --input /dev/remarkable-marker --control /run/remarkable-android-guest/ink-control.sock --render /run/remarkable-android/ink-render.sock --power /run/remarkable-android-guest/control.sock --pen-refresh-state /run/remarkable-android/pen-refresh-active
+Nice=-10
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/remarkable-android
+ReadWritePaths=/run/remarkable-android-guest
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

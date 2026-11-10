@@ -1,0 +1,18 @@
+[Unit]
+Description=Apply the Paper Pro Android deep-idle policy
+# DeviceConfig is served by system_server, so run only after the existing boot
+# acknowledger has proved that the framework completed.  This unit is
+# intentionally noncritical: a policy error must never fail or reboot Android.
+After=rm-android-boot-success.service
+Requires=rm-android-container.service rm-android-boot-success.service
+PartOf=rm-android-container.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/remarkable-android/android-idle-policy
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Eight navigation buttons on this device across two edge-aligned groups:
+     refresh, pen-refresh, fast-write, display mode and margin notes at start; back, home and recents at
+     end. The count remains available to the stock hotseat sizing path. -->
+<resources>
+    <integer name="taskbar_nav_button_count">8</integer>
+</resources>

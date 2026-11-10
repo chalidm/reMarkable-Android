@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+# The checked-in OCI document contains unique, valid-JSON sentinel device
+# numbers. Resolve only the character devices that the guest actually receives
+# and replace those sentinels in a host-only runtime copy. This prevents guest
+# root from using mknod plus a wildcard cgroup rule to reach unrelated host
+# misc, input, or DRM devices.
+
+template="${RM_OCI_POLICY_TEMPLATE:-/usr/lib/remarkable-android/oci/config.json}"
+private_root="${RM_OCI_POLICY_PRIVATE_ROOT:-/run/remarkable-android-private}"
+bundle="$private_root/oci"
+output="${RM_OCI_POLICY_OUTPUT:-$bundle/config.json}"
+runtime_root="${RM_OCI_POLICY_RUNTIME_ROOT:-/run/remarkable-android}"
+
+device_pair() {
+    local path="$1" resolved major_hex minor_hex
+    resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+    [[ -n "$resolved" && -c "$resolved" ]] || {
+        echo "OCI policy requires a character device: $path" >&2
+        return 1
+    }
+    major_hex="$(stat -Lc '%t' -- "$resolved")"
+    minor_hex="$(stat -Lc '%T' -- "$resolved")"
+    [[ "$major_hex" =~ ^[0-9a-fA-F]+$ && "$minor_hex" =~ ^[0-9a-fA-F]+$ ]] || {
+        echo "OCI policy could not decode device number: $path" >&2
+        return 1
+    }
+    printf '%u %u\n' "$((16#$major_hex))" "$((16#$minor_hex))"
+}
+
+replace_pair() {
+    local file="$1" major_sentinel="$2" minor_sentinel="$3" path="$4"
+    local major minor major_count minor_count
+    read -r major minor < <(device_pair "$path")
+    major_count="$(grep -Fc "\"major\": $major_sentinel" "$file" || true)"
+    minor_count="$(grep -Fc "\"minor\": $minor_sentinel" "$file" || true)"
+    [[ "$major_count" == 1 && "$minor_count" == 1 ]] || {
+        echo "OCI device sentinel is missing or ambiguous: $major_sentinel/$minor_sentinel" >&2
+        return 1
+    }
+    sed -i \
+        -e "s/\"major\": $major_sentinel/\"major\": $major/" \
+        -e "s/\"minor\": $minor_sentinel/\"minor\": $minor/" \
+        "$file"
+}
+
+replace_boot_arg() {
+    local file="$1" key="$2" value="$3" count
+    count="$(grep -Ec "\"${key}=[^\"]*\"" "$file" || true)"
+    [[ "$count" == 1 ]] || {
+        echo "OCI boot argument is missing or ambiguous: $key" >&2
+        return 1
+    }
+    sed -i -E "s|\"${key}=[^\"]*\"|\"${key}=${value}\"|" "$file"
+}
+
+[[ -f "$template" && ! -L "$template" ]] || {
+    echo "Unsafe or missing OCI policy template: $template" >&2
+    exit 1
+}
+[[ "$output" == "$bundle/config.json" || -n "${RM_OCI_POLICY_OUTPUT:-}" ]] || exit 1
+
+umask 077
+mkdir -p "$private_root"
+[[ -d "$private_root" && ! -L "$private_root" ]] || {
+    echo "Unsafe OCI private runtime directory: $private_root" >&2
+    exit 1
+}
+chmod 0700 "$private_root"
+mkdir -p "$bundle"
+[[ -d "$bundle" && ! -L "$bundle" ]] || {
+    echo "Unsafe OCI runtime bundle: $bundle" >&2
+    exit 1
+}
+chmod 0700 "$bundle"
+
+temporary="$(mktemp "$bundle/.config.XXXXXX")"
+trap 'rm -f -- "$temporary"' EXIT
+cp -- "$template" "$temporary"
+chmod 0600 "$temporary"
+
+# Release images already carry a target-rendered template. Runtime-only
+# hot-patches deliberately carry the checked-in generic template instead, so
+# normalize every geometry/GPU argument from the installed device contract
+# before runc can consume it. This also makes a mismatched target bundle fail
+# visibly rather than starting a 1620x2160 hardware-GPU guest on Chiappa.
+for value in "${RM_ANDROID_WIDTH:-}" "${RM_ANDROID_HEIGHT:-}" \
+             "${RM_ANDROID_DPI:-}" "${RM_ANDROID_FPS:-}"; do
+    [[ "$value" =~ ^[0-9]+$ && "$value" -gt 0 ]] || {
+        echo "OCI policy received an invalid target display value" >&2
+        exit 1
+    }
+done
+case "${RM_ANDROID_GPU_MODE:-}" in
+    auto|hardware|software) ;;
+    *) echo "OCI policy received an invalid Android GPU mode" >&2; exit 1 ;;
+esac
+replace_boot_arg "$temporary" androidboot.redroid_width "$RM_ANDROID_WIDTH"
+replace_boot_arg "$temporary" androidboot.redroid_height "$RM_ANDROID_HEIGHT"
+replace_boot_arg "$temporary" androidboot.redroid_dpi "$RM_ANDROID_DPI"
+replace_boot_arg "$temporary" androidboot.redroid_fps "$RM_ANDROID_FPS"
+replace_boot_arg "$temporary" androidboot.redroid_gpu_mode "$RM_ANDROID_GPU_MODE"
+
+# build-android-host-image resolves this mask in normal payloads. A generic
+# template travelling beside runtime-prepare during an attended hot-patch has
+# not passed through that image builder, so resolve the same path here from
+# the installed device.env. Never accept an arbitrary non-sysfs path.
+boot_state_marker='"@RM_BOOT_STATE_SYSFS_DIR@"'
+boot_state_count="$(grep -Fc "$boot_state_marker" "$temporary" || true)"
+if [[ "$boot_state_count" == 1 ]]; then
+    boot_state_dir="${RM_OCI_BOOT_STATE_SYSFS_DIR:-}"
+    [[ "$boot_state_dir" =~ ^/sys(/[A-Za-z0-9._:@+-]+)+$ ]] || {
+        echo "OCI policy received an invalid boot-state sysfs directory" >&2
+        exit 1
+    }
+    sed -i "s|$boot_state_marker|\"$boot_state_dir\"|" "$temporary"
+elif [[ "$boot_state_count" != 0 ]]; then
+    echo "OCI boot-state sentinel is ambiguous" >&2
+    exit 1
+fi
+
+binder="${RM_OCI_BINDER_DEVICE:-/dev/binder}"
+hwbinder="${RM_OCI_HWBINDER_DEVICE:-/dev/hwbinder}"
+vndbinder="${RM_OCI_VNDBINDER_DEVICE:-/dev/vndbinder}"
+fuse_device="${RM_OCI_FUSE_DEVICE:-/dev/fuse}"
+fence="${RM_OCI_FENCE_DEVICE:-/dev/rm-sync-fence}"
+uhid="${RM_OCI_UHID_DEVICE:-/dev/uhid}"
+hall="${RM_OCI_HALL_DEVICE:-/dev/remarkable-hall}"
+marker="${RM_OCI_MARKER_DEVICE:-/dev/remarkable-marker}"
+touch="${RM_OCI_TOUCH_DEVICE:-/dev/remarkable-touch}"
+dma_heap="${RM_OCI_DMA_HEAP_DEVICE:-/dev/dma_heap/system}"
+
+gpu_device="$dma_heap"
+if [[ "${RM_ANDROID_GPU_MODE:-hardware}" != software ]]; then
+    shopt -s nullglob
+    render_nodes=("$runtime_root"/dri/renderD*)
+    shopt -u nullglob
+    [[ "${#render_nodes[@]}" == 1 ]] || {
+        echo "OCI policy expected exactly one curated GPU render node" >&2
+        exit 1
+    }
+    gpu_device="${render_nodes[0]}"
+fi
+
+replace_pair "$temporary" 65001 65101 "$binder"
+replace_pair "$temporary" 65002 65102 "$hwbinder"
+replace_pair "$temporary" 65003 65103 "$vndbinder"
+replace_pair "$temporary" 65004 65104 "$fuse_device"
+replace_pair "$temporary" 65005 65105 "$fence"
+replace_pair "$temporary" 65006 65106 "$uhid"
+replace_pair "$temporary" 65007 65107 "$hall"
+replace_pair "$temporary" 65008 65108 "$marker"
+replace_pair "$temporary" 65009 65109 "$touch"
+replace_pair "$temporary" 65010 65110 "$gpu_device"
+replace_pair "$temporary" 65011 65111 "$dma_heap"
+replace_pair "$temporary" 65012 65112 "$dma_heap"
+
+if grep -Eq '65(00[1-9]|01[0-2]|10[1-9]|11[0-2])' "$temporary"; then
+    echo "OCI policy still contains unresolved device sentinels" >&2
+    exit 1
+fi
+
+# The checked-in resource block is written for the cgroup v1 layout that stock
+# systemd used up to 3.28 (hybrid mode). From 3.29 on, stock systemd only
+# supports the unified v2 hierarchy, where runc drives a single cgroup tree:
+#  - the container must be an explicit child of the container service's
+#    delegated cgroup, otherwise runc would place it beside that service where
+#    systemd neither tracks nor protects it;
+#  - a v1 soft limit ("reservation") has no v2 equivalent. runc would turn it
+#    into memory.low, a reclaim *protection* for almost the whole container
+#    that starves the host under pressure, so it is dropped;
+#  - per-cgroup swappiness does not exist on v2 and is dropped with it.
+# The hard memory cap, the memory+swap cap, CPU weight, PID limit and the exact
+# device allowlist are kept; runc translates those itself.
+cgroup_layout="${RM_OCI_CGROUP_LAYOUT:-auto}"
+if [[ "$cgroup_layout" == auto ]]; then
+    if [[ -f "${RM_OCI_CGROUP_ROOT:-/sys/fs/cgroup}/cgroup.controllers" ]]; then
+        cgroup_layout=unified
+    else
+        cgroup_layout=legacy
+    fi
+fi
+case "$cgroup_layout" in
+    legacy) ;;
+    unified)
+        unified_cgroup_path="${RM_OCI_UNIFIED_CGROUP_PATH:-/system.slice/rm-android-container.service/rm-android}"
+        [[ "$unified_cgroup_path" =~ ^(/[A-Za-z0-9._@-]+)+$ ]] || {
+            echo "OCI policy received an invalid unified cgroup path" >&2
+            exit 1
+        }
+        [[ "$(grep -Ec '^    "resources": \{$' "$temporary" || true)" == 1 &&
+           "$(grep -Ec '^        "reservation": [0-9]+,$' "$temporary" || true)" == 1 &&
+           "$(grep -Ec '^        "swap": [0-9]+,$' "$temporary" || true)" == 1 &&
+           "$(grep -Ec '^        "swappiness": [0-9]+$' "$temporary" || true)" == 1 &&
+           "$(grep -Fc '"cgroupsPath"' "$temporary" || true)" == 0 ]] || {
+            echo "OCI resource block does not match the reviewed template" >&2
+            exit 1
+        }
+        sed -i -E \
+            -e '/^        "reservation": [0-9]+,$/d' \
+            -e '/^        "swappiness": [0-9]+$/d' \
+            -e 's/^(        "swap": [0-9]+),$/\1/' \
+            -e "s|^    \"resources\": \\{\$|    \"cgroupsPath\": \"$unified_cgroup_path\", \"resources\": {|" \
+            "$temporary"
+        if [[ "$(grep -Fc "\"cgroupsPath\": \"$unified_cgroup_path\", \"resources\": {" "$temporary" || true)" != 1 ]] ||
+                grep -Eq '"(reservation|swappiness)"' "$temporary"; then
+            echo "OCI policy could not render the unified cgroup contract" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "OCI policy received an invalid cgroup layout: $cgroup_layout" >&2
+        exit 1
+        ;;
+esac
+
+mv -f -- "$temporary" "$output"
+trap - EXIT
+chmod 0600 "$output"
+echo "Generated exact OCI device policy at $output" >&2

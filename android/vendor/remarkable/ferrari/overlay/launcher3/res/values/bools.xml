@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The taskbar is reserved for two navigation groups at opposite edges.
+     Pinned and recently used apps are removed so they cannot drift under the
+     controls. -->
+<resources>
+    <bool name="taskbar_show_app_drawer_only">true</bool>
+    <!-- No app-drawer shortcut in the bar: the home screen is the drawer. -->
+    <bool name="taskbar_hide_all_apps_button">true</bool>
+    <!-- Load a Recents thumbnail only when it is requested on screen. -->
+    <bool name="config_enableTaskSnapshotPreloading">false</bool>
+</resources>

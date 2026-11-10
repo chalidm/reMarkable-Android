@@ -1,0 +1,60 @@
+# Downloaded and generated assets are deliberately kept out of the bootstrap
+# commit. Their exact provenance and checksums live under manifests/.
+/.repo-config/
+/.xdg/
+/downloads/*
+!/downloads/.gitkeep
+/device-snapshot/*
+!/device-snapshot/README.md
+/images/*
+!/images/.gitkeep
+/sources/*
+!/sources/README.md
+/toolchains/*
+!/toolchains/.gitkeep
+/tools/*
+!/tools/README.md
+/worktrees/*
+!/worktrees/README.md
+/build/
+/out/
+/Testing/
+/kernel/support/target/
+
+# Reproducibly generated deployable assets. Their editable source and build
+# scripts are tracked; the packaged bytes are not.
+/android/vendor/remarkable/ferrari/bootanimation/bootanimation.zip
+/android/vendor/remarkable/ferrari/bootanimation/bootanimation.zip.sha256
+/android/vendor/remarkable/chiappa/bootanimation/bootanimation.zip
+/android/vendor/remarkable/chiappa/bootanimation/bootanimation.zip.sha256
+/packaging/rootfs/usr/lib/remarkable-android/appload/switch-to-android/resources.rcc
+
+# Local logs and editor state.
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/
+/tmp/
+/.release-private/
+/config/android-signing.json
+*.pem
+*.der
+*.pk8
+*.key
+*.jks
+*.keystore
+*.p12
+*.pfx
+/installer-logs/
+.env
+.env.*
+!.env.example
+!.env.sample
+.netrc
+_netrc
+.git-credentials
+.ssh/
+.gnupg/
+.aws/

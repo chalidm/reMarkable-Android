@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+config=/etc/remarkable-android/device.env
+[[ -r "$config" ]] || exit 1
+# shellcheck disable=SC1090
+source "$config"
+
+inhibit=/run/remarkable-android/inhibit-test-return
+if [[ -e "$inhibit" ]]; then
+    echo "Unattended Android return inhibited by $inhibit"
+    exit 0
+fi
+
+running="$(tr -d '\n' < "$RM_ROOT_STATE_SYSFS")"
+[[ "$running" == "$RM_ANDROID_SLOT" ]] || exit 0
+selected="$(/usr/sbin/rm-slotctl status --device "$RM_MMC_DEVICE" \
+    --root-state "$RM_ROOT_STATE_SYSFS" | sed -n 's/^selected_slot=//p')"
+if [[ "$selected" != "$RM_STOCK_SLOT" ]]; then
+    /usr/sbin/rm-slotctl select --device "$RM_MMC_DEVICE" \
+        --root-state "$RM_ROOT_STATE_SYSFS" --expected-current "$RM_ANDROID_SLOT" \
+        --target "$RM_STOCK_SLOT" --execute \
+        --confirm "${RM_DEVICE_FAMILY}:${RM_ANDROID_SLOT}->${RM_STOCK_SLOT}"
+fi
+sync
+systemctl reboot

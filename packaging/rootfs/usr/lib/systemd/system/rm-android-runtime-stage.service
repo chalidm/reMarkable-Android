@@ -1,0 +1,15 @@
+[Unit]
+Description=Pre-stage immutable Android runtime layers during the stock session
+# If a rapid return queues the container while staging is still active, finish
+# this verified mount first. runtime-prepare's /run lock independently
+# serializes stage/start/stop and covers direct/manual invocations as well.
+Before=rm-android-container.service
+RequiresMountsFor=/home/root/.local/share/remarkable-android
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/remarkable-android/runtime-prepare stage
+# Background staging must not make the interactive stock session feel slower.
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=60

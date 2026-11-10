@@ -1,0 +1,213 @@
+diff --git a/gpu_config.sh b/gpu_config.sh
+index f43e935..ebb82af 100755
+--- a/gpu_config.sh
++++ b/gpu_config.sh
+@@ -1,75 +1,50 @@
+ #!/system/bin/sh
+ 
+-# args: driver
+-setup_vulkan() {
+-    echo "setup vulkan for driver: $1"
+-    case "$1" in
+-        i915)
+-            setprop ro.hardware.vulkan intel
+-            ;;
+-        amdgpu)
+-            setprop ro.hardware.vulkan radeon
+-            ;;
+-        virtio_gpu)
+-            setprop ro.hardware.vulkan virtio
+-            ;;
+-        v3d|vc4)
+-            setprop ro.hardware.vulkan broadcom
+-            ;;
+-        msm_drm)
+-            setprop ro.hardware.vulkan freedreno
+-            ;;
+-        panfrost)
+-            setprop ro.hardware.vulkan panfrost
+-            ;;
+-        *)
+-            echo "not supported driver: $1"
+-            ;;
+-    esac
++driver_for_node() {
++    render_name=${1##*/}
++    driver=$(basename "$(readlink -f "/sys/class/drm/$render_name/device/driver" 2>/dev/null)")
++    if [ -z "$driver" ] && [ -r "/sys/class/drm/$render_name/device/uevent" ]; then
++        driver=$(sed -n 's/^DRIVER=//p' "/sys/class/drm/$render_name/device/uevent" | head -n 1)
++    fi
++    echo "$driver"
+ }
+ 
+ setup_render_node() {
+-    node=$(getprop ro.boot.redroid_gpu_node)
+-    if [ -n "$node" ]; then
+-        echo "force render node: $node"
++    forced_node=$(getprop ro.boot.redroid_gpu_node)
++    if [ -n "$forced_node" ]; then
++        candidates="$forced_node"
++    else
++        candidates=/dev/dri/renderD\*
++    fi
+ 
++    for node in $candidates; do
++        [ -c "$node" ] || continue
++        driver=$(driver_for_node "$node")
++        echo "DRI node exists, driver: $driver"
++        # The host publishes only the late-probed GC7000Lite render node. Do
++        # not auto-select an unrelated DRM device if the host gate regresses.
++        [ "$driver" = etnaviv ] || continue
++        echo "use render node: $node"
+         setprop gralloc.gbm.device "$node"
+         chmod 666 "$node"
+-
+-        # setup vulkan
+-        driver=$(cut -d' ' -f1 "/sys/kernel/debug/dri/${node#/dev/dri/renderD}/name")
+-        setup_vulkan "$driver"
+         return 0
+-    fi
+-
+-    cd /sys/kernel/debug/dri || exit
+-    for d in * ; do
+-        if [ "$d" -ge "128" ]; then
+-            driver="$(cut -d' ' -f1 "$d/name")"
+-            echo "DRI node exists, driver: $driver"
+-            setup_vulkan "$driver"
+-            case $driver in
+-                i915|amdgpu|nouveau|virtio_gpu|v3d|vc4|msm_drm|panfrost)
+-                    node="/dev/dri/renderD$d"
+-                    echo "use render node: $node"
+-                    setprop gralloc.gbm.device "$node"
+-                    chmod 666 "$node"
+-                    return 0
+-                    ;;
+-            esac
+-        fi
+     done
+ 
+-    echo "NO qualified render node found"
++    echo "NO qualified etnaviv render node found"
+     return 1
+ }
+ 
+ gpu_setup_host() {
+-    echo "use GPU host mode"
+-
++    echo "use etnaviv GPU host mode"
+     setprop ro.hardware.egl mesa
+-    setprop ro.hardware.gralloc gbm
+-    setprop ro.boot.redroid_fps 30
++    # Ferrari wraps the pinned GBM allocator only in hardware mode. Native
++    # client targets become cacheable linear etnaviv GEM objects; all other
++    # allocations still delegate to the unchanged upstream GBM module.
++    setprop ro.hardware.gralloc ferrari_gbm
++    # Mesa etnaviv on this kernel is deliberately advertised at the supported
++    # GLES 2.0 baseline. Vulkan remains available through the CPU Pastel HAL.
++    setprop ro.opengles.version 131072
++    setprop ro.hardware.vulkan pastel
+ }
+ 
+ gpu_setup_guest() {
+@@ -81,40 +56,45 @@ gpu_setup_guest() {
+     EGL_SS=libEGL_swiftshader.so
+     egl=
+ 
+-    if [ -f $VENDOR_EGL_DIR/$EGL_ANGLE ] || [ -f $SYSTEM_EGL_DIR/$EGL_ANGLE ]; then
++    if [ -f "$VENDOR_EGL_DIR/$EGL_ANGLE" ] || [ -f "$SYSTEM_EGL_DIR/$EGL_ANGLE" ]; then
+         egl=angle
+-    elif [ -f $VENDOR_EGL_DIR/$EGL_SS ] || [ -f $SYSTEM_EGL_DIR/$EGL_SS ]; then
++    elif [ -f "$VENDOR_EGL_DIR/$EGL_SS" ] || [ -f "$SYSTEM_EGL_DIR/$EGL_SS" ]; then
+         egl=swiftshader
+     else
+-        echo "ERROR no SW egl found!!!"
++        # The pinned base contains ANGLE. Keeping an explicit suffix is safer
++        # than leaving ro.hardware.egl empty and crash-looping SurfaceFlinger.
++        echo "ERROR no SW EGL library found; retaining pinned ANGLE suffix"
++        egl=angle
+     fi
+ 
+-    setprop ro.hardware.egl $egl
++    setprop ro.hardware.egl "$egl"
+     setprop ro.hardware.gralloc redroid
++    setprop ro.opengles.version 196610
+     setprop ro.hardware.vulkan pastel
+ }
+ 
+ gpu_setup() {
+-    ## mode=(auto, host, guest)
+-    ## node=(/dev/dri/renderDxxx)
+-
++    # Accept both reDroid's host/guest names and the release manifest's
++    # hardware/software vocabulary. Every failed/unknown selection is
++    # fail-soft so SurfaceFlinger still gets a renderer.
+     mode=$(getprop ro.boot.redroid_gpu_mode guest)
+-    if [ "$mode" = "host" ]; then
+-        setup_render_node
+-        gpu_setup_host
+-    elif [ "$mode" = "guest" ]; then
+-        gpu_setup_guest
+-    elif [ "$mode" = "auto" ]; then
+-         echo "use GPU auto mode"
+-         if setup_render_node; then
+-            gpu_setup_host
+-         else
++    case "$mode" in
++        auto|host|hardware)
++            echo "use GPU $mode mode"
++            if setup_render_node; then
++                gpu_setup_host
++            else
++                gpu_setup_guest
++            fi
++            ;;
++        guest|software)
+             gpu_setup_guest
+-         fi
+-    else
+-        echo "unknown mode: $mode"
+-    fi
++            ;;
++        *)
++            echo "unknown GPU mode: $mode; using guest rendering"
++            gpu_setup_guest
++            ;;
++    esac
+ }
+ 
+ gpu_setup
+-
+diff --git a/redroid.common.rc b/redroid.common.rc
+index c76da2b..700918c 100644
+--- a/redroid.common.rc
++++ b/redroid.common.rc
+@@ -16,21 +16,23 @@ on early-init
+     chmod 0444 /dev/dma_heap/system
+     chown system system /dev/dma_heap/system
+ 
+-    # used to place domain sockets
+-    mkdir /ipc 0777
++    # reDroid's VNC and uinput daemons used a world-writable /ipc for their
++    # domain sockets. The port ships neither, so the directory is not created.
+ 
+     exec -- /bin/rm -rf /dev/input
+     # inputflinger require this dir
+     mkdir /dev/input
+ 
+-    # disable codec2 by default, DMA Heap required
+-    setprop debug.stagefright.ccodec 0
++    # The Paper Pro OCI policy exposes /dev/dma_heap/system. Enable the APEX
++    # software codecs and rank its audio components first; disabling Codec2
++    # leaves Android with an empty decoder list and silent media sessions.
++    setprop debug.stagefright.ccodec 1
+ 
+     # disable some verbose logs
+     setprop log.tag.libprocessgroup F
+ 
+-    # assume GLES 3.2 supported
+-    setprop ro.opengles.version 196610
++    # gpu_config.sh publishes the GLES level after it has selected either the
++    # native etnaviv path or the complete software fallback.
+ 
+ # setup overlay data partition
+ on early-init && property:ro.boot.use_redroid_overlayfs=1

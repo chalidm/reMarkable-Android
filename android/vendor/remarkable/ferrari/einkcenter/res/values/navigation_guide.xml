@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="guide_padding">16dp</dimen>
+    <dimen name="guide_title_size">24sp</dimen>
+    <color name="guide_paper">#FFFFFF</color>
+    <color name="guide_ink">#000000</color>
+    <string name="guide_eyebrow">E-INK CENTER</string>
+    <string name="guide_title">Your screen, a tap away</string>
+    <string name="guide_intro">Meet the extra buttons in the bottom navigation bar.</string>
+    <string name="guide_refresh_title">Refresh screen</string>
+    <string name="guide_refresh_body">Clear faint traces left by previous pages with a full refresh.</string>
+    <string name="guide_mode_title">Screen mode</string>
+    <string name="guide_mode_body">Choose how the current app looks: sharp text, smoother motion, colour and refresh settings.</string>
+    <string name="guide_ink_title">Fast ink</string>
+    <string name="guide_ink_body">Make handwriting feel more immediate in the current app. Tap again to turn it off.</string>
+    <string name="guide_pen_title">Pen refresh</string>
+    <string name="guide_pen_body">Use the pen for shortcuts instead of writing: tap to refresh; hold for Screen mode. Finger touch still works.</string>
+    <string name="guide_notes_title">Margin Notes</string>
+    <string name="guide_notes_body">Write notes over the screen. Tap the button again to close the overlay.</string>
+    <string name="guide_again">Otherwise, shown again when you switch from reMarkable OS to Android.</string>
+    <string name="guide_never">Don\'t show this again</string>
+    <string name="guide_close">Got it</string>
+    <string name="guide_save_failed">Could not save your choice. Please try again, or uncheck the box to close without saving.</string>
+    <style name="Theme.EinkGuide" parent="Theme.EinkQuickMode">
+        <item name="android:colorAccent">@color/guide_ink</item>
+        <item name="android:textColorPrimary">@color/guide_ink</item>
+        <item name="android:colorControlNormal">@color/guide_ink</item>
+    </style>
+</resources>

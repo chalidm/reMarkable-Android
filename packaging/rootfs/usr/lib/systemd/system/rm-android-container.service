@@ -1,0 +1,76 @@
+[Unit]
+Description=reDroid Android container
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+After=network-online.target rm-android-startup-gate.service rm-android-sleepd.service rm-android-usb-ffs.service rm-android-usbd.service rm-android-displayd.service rm-androidd.service rm-inkd.service rm-android-btd.service
+# The display and ink bridges are Wants=: a warm session switch stops them deliberately while the container
+# keeps running (frozen), and a Requires= here would tear the frozen guest down
+# with them - which is exactly the state the warm tier exists to preserve. A
+# crash-looping bridge still trips its own StartLimitAction.
+Wants=rm-android-startup-gate.service rm-android-sleepd.service rm-android-usb-ffs.service rm-android-usbd.service rm-android-displayd.service rm-androidd.service rm-inkd.service
+Wants=network-online.target
+# Bring the power-button broker up with the container. It only Requires= the
+# container, which is a one-way dependency: stopping the container propagates a
+# stop to the broker, but starting the container again does not bring it back.
+# Restarting the container by hand therefore used to leave the device with a
+# dead power button until the next reboot.
+Wants=rm-android-powerd.service
+# Bluetooth is optional: the bridge brings its own controller check, so a
+# device without a usable radio still starts Android normally.
+Wants=rm-android-btd.service
+# Publishes paired Bluetooth keyboards and mice into the container.
+Wants=rm-android-input-sync.service
+# Native Wi-Fi: a dedicated, retrying service moves the radio's phy into the
+# container's network namespace once it is up (rm-android-wifi-handoff.service).
+# It is a separate unit rather than an ExecStartPost so a slow phy handoff can
+# never block or break the container, and so the radio is recovered after every
+# cold/warm switch and container restart via the same one-way Requires=/Wants=
+# pull as the power broker above. Wi-Fi never gates the container.
+Wants=rm-android-wifi-handoff.service
+# The boot acknowledger Requires= this unit, so any container restart stops
+# it and nothing would bring it back: the slot error counter would stay
+# uncleared after every restart (the same one-way-dependency trap as the power
+# broker above). Re-running it is
+# safe - it re-verifies full stack readiness before touching the counter -
+# and a session switch back to Android re-acknowledges the slot through this
+# same pull.
+Wants=rm-android-boot-success.service
+# Keep the one-frame startup screen and exclusive input shield in place until
+# this current container has applied its e-ink defaults, loaded Home, and
+# completed a fresh exact composition. This readiness unit does not own the
+# slot error counter; boot-success above remains the earlier safety boundary.
+Wants=rm-android-ui-ready.service
+# Apply the Paper Pro-specific DeviceIdle timing after system_server is ready.
+# The policy unit is intentionally only Wanted: a tuning failure must not take
+# down an otherwise healthy Android container.
+Wants=rm-android-idle-policy.service
+# The runtime assets live on the encrypted home, which homecryptor unlocks well
+# after these services start.  Without this, runtime-prepare races ahead of the
+# mount and aborts with "Missing .../redroid-rootfs.squashfs".
+RequiresMountsFor=/home/root/.local/share/remarkable-android
+StartLimitIntervalSec=120
+StartLimitBurst=3
+StartLimitAction=reboot
+
+[Service]
+Type=simple
+Environment=OCI_RUNTIME=/usr/bin/runc
+# /etc is a volatile overlay on the Android host. Keep its root credential in
+# step with the password persisted by Xochitl on encrypted /home before the
+# container makes Android visible. A missing/malformed developer-password
+# setting must not turn a support-access problem into an Android boot loop.
+ExecStartPre=-/usr/lib/remarkable-android/sync-developer-password
+ExecStartPre=/usr/lib/remarkable-android/runtime-prepare start
+ExecStart=/usr/bin/runc run --bundle /run/remarkable-android-private/oci rm-android
+ExecStop=-/usr/bin/runc kill rm-android TERM
+ExecStopPost=-/usr/bin/runc delete --force rm-android
+ExecStopPost=/usr/lib/remarkable-android/runtime-prepare stop
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=180
+TimeoutStopSec=45
+LimitNOFILE=65536
+OOMScoreAdjust=100
+
+[Install]
+WantedBy=multi-user.target

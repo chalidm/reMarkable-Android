@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -u
+
+# systemd runs this while rm-android-btd is still pumping HCI bytes. Quiescing
+# the guest first lets its HAL finish teardown before the host lease closes.
+# Restore bluetooth_on afterwards: this is a transport handoff, not a user
+# request to turn Bluetooth off.
+
+quiesce_runc="${RM_BT_QUIESCE_RUNC:-/usr/bin/runc}"
+quiesce_container="${RM_BT_QUIESCE_CONTAINER:-rm-android}"
+
+# The expression is evaluated by Android's shell, not this host helper.
+# shellcheck disable=SC2016
+if ! "$quiesce_runc" exec "$quiesce_container" /system/bin/sh -c \
+    '[ "$(settings get global bluetooth_on)" = 1 ]' >/dev/null 2>&1; then
+    exit 0
+fi
+
+# The teardown result variables belong to Android's nested shell.
+# shellcheck disable=SC2016
+"$quiesce_runc" exec "$quiesce_container" /system/bin/sh -c \
+    'svc bluetooth disable; disable_result=$?; \
+     timeout 7 cmd bluetooth_manager wait-for-state:STATE_OFF; wait_result=$?; \
+     settings put global bluetooth_on 1; \
+     [ "$disable_result" -eq 0 ] && [ "$wait_result" -eq 0 ]'

@@ -1,0 +1,35 @@
+// Sketch and Margin Notes share drawing code but retain separate app UIDs.
+// The platform signer grants each only the host groups needed for fast ink.
+java_library_static {
+    name: "RemarkableInkModel",
+    srcs: [
+        "src/com/remarkable/inkpad/Sketchbook.java",
+        "src/com/remarkable/inkpad/Stroke.java",
+    ],
+    platform_apis: true,
+}
+
+// Share editor code, not application identity or private files. Margin Notes
+// hosts the editor in its own package for in-place notebook editing.
+android_library {
+    name: "RemarkableInkEditor",
+    srcs: [
+        "src/com/remarkable/inkpad/DrawActivity.java",
+        "src/com/remarkable/inkpad/HostInk.java",
+        "src/com/remarkable/inkpad/PadView.java",
+    ],
+    static_libs: ["RemarkableInkModel", "RemarkableHostInkAccess"],
+    resource_dirs: ["res"],
+    manifest: "EditorManifest.xml",
+    platform_apis: true,
+}
+
+android_app {
+    name: "InkPad",
+    static_libs: ["RemarkableInkEditor"],
+    resource_dirs: [],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    privileged: true,
+    platform_apis: true,
+}

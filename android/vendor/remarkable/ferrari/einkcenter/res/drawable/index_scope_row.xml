@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The "All apps" row above the list: always a card (it is the default every
+     app starts from), boxed heavier while it is the one being edited. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/white" />
+            <stroke android:width="3dp" android:color="@android:color/black" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/white" />
+            <stroke android:width="2dp" android:color="@android:color/black" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+</selector>

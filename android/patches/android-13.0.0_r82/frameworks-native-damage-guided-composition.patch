@@ -1,0 +1,616 @@
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/Output.h
+index 2203639..95986a7 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/Output.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/Output.h
+@@ -152,6 +152,13 @@ public:
+         Region aboveOpaqueLayers;
+         // The region of the output which should be considered dirty
+         Region dirtyRegion;
++
++        // Damage which changes the pixels of the client target. Unlike
++        // dirtyRegion, content updates may contribute the producer's precise
++        // surface damage instead of the layer's complete visible footprint.
++        // This remains in layer-stack space until RenderSurface maps it onto
++        // the framebuffer being queued.
++        Region clientTargetDamage;
+     };
+ 
+     virtual ~Output();
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+index 428c19f..f7dd074 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+@@ -156,6 +156,7 @@ protected:
+ 
+ private:
+     void dirtyEntireOutput();
++    void accumulateClientTargetDamage(const compositionengine::CompositionRefreshArgs&);
+     compositionengine::OutputLayer* findLayerRequestingBackgroundComposition() const;
+     void finishPrepareFrame();
+     ui::Dataspace getBestDataspace(ui::Dataspace*, bool*) const;
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
+index 7709b96..b0839db 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
+@@ -94,6 +94,14 @@ struct OutputCompositionState {
+     // by the FE until composition happens, at which point it is cleared.
+     Region dirtyRegion;
+ 
++    // Logical damage to declare on the next composed client target, in
++    // layerStackSpace coordinates. A false validity bit means that some
++    // output-wide event made the precise region unknowable, so the producer
++    // must declare full-frame damage. The region is cleared after present;
++    // BufferQueue then accumulates it for whichever target slot is dequeued.
++    Region clientTargetDamage;
++    bool clientTargetDamageValid{false};
++
+     // The logical coordinates for the undefined region for the display.
+     // The undefined region is internal to the composition engine. It is
+     // updated every time the geometry changes.
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/mock/NativeWindow.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/mock/NativeWindow.h
+index 714d2f7..6e103df 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/mock/NativeWindow.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/mock/NativeWindow.h
+@@ -46,6 +46,7 @@ public:
+     MOCK_METHOD1(setBuffersFormat, int(PixelFormat));
+     MOCK_METHOD1(setBuffersDataSpace, int(ui::Dataspace));
+     MOCK_METHOD1(setUsage, int(uint64_t));
++    MOCK_METHOD2(setSurfaceDamage, int(const android_native_rect_t*, size_t));
+ };
+ 
+ } // namespace android::compositionengine::mock
+diff --git a/services/surfaceflinger/CompositionEngine/mock/NativeWindow.cpp b/services/surfaceflinger/CompositionEngine/mock/NativeWindow.cpp
+index d0cc8ef..abbdbce 100644
+--- a/services/surfaceflinger/CompositionEngine/mock/NativeWindow.cpp
++++ b/services/surfaceflinger/CompositionEngine/mock/NativeWindow.cpp
+@@ -77,6 +77,12 @@ static int forwardPerform(ANativeWindow* window, int operation, ...) {
+             result = static_cast<NativeWindow*>(window)->disconnect(api);
+             break;
+         }
++        case NATIVE_WINDOW_SET_SURFACE_DAMAGE: {
++            const auto* rects = va_arg(args, const android_native_rect_t*);
++            const size_t count = va_arg(args, size_t);
++            result = static_cast<NativeWindow*>(window)->setSurfaceDamage(rects, count);
++            break;
++        }
+         default:
+             LOG_ALWAYS_FATAL("Unexpected operation %d", operation);
+             break;
+diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+index d0c5803..65ecd99 100644
+--- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+@@ -92,6 +92,41 @@ ScaleVector getScale(const Rect& from, const Rect& to) {
+             .y = static_cast<float>(to.height()) / from.height()};
+ }
+ 
++bool isInvalidDamage(const Region& damage) {
++    return damage.isRect() && damage.getBounds() == Rect::INVALID_RECT;
++}
++
++// Surface damage is expressed in the producer buffer's top-left coordinate
++// space by the time LayerFE sees it. Keep the optimization deliberately
++// narrow: the overwhelmingly common app-window case maps exactly, while any
++// crop, buffer rotation, special effect, or surprising geometry widens back
++// to the complete visible layer. A bad hint may cost time; it must never cost
++// pixels.
++std::optional<Region> mapSimpleSurfaceDamageToLayerStack(
++        const LayerFECompositionState& layerState, const Region& visibleRegion) {
++    const Region& damage = layerState.surfaceDamage;
++    if (isInvalidDamage(damage)) {
++        return std::nullopt;
++    }
++
++    const Rect& buffer = layerState.geomBufferSize;
++    if (!buffer.isValid() || buffer.isEmpty() || buffer.left != 0 || buffer.top != 0 ||
++        layerState.geomBufferTransform != 0 ||
++        layerState.geomBufferUsesDisplayInverseTransform ||
++        !layerState.geomLayerTransform.preserveRects() ||
++        !(layerState.geomLayerBounds == buffer.toFloatRect()) ||
++        layerState.geomContentCrop != buffer || !layerState.geomCrop.isEmpty() ||
++        layerState.shadowRadius != 0.f || layerState.backgroundBlurRadius != 0 ||
++        !layerState.blurRegions.empty() || layerState.stretchEffect.hasEffect()) {
++        return std::nullopt;
++    }
++
++    Region clippedDamage = damage.intersect(buffer);
++    Region mappedDamage = layerState.geomLayerTransform.transform(clippedDamage);
++    mappedDamage.andSelf(visibleRegion);
++    return mappedDamage;
++}
++
+ } // namespace
+ 
+ std::shared_ptr<Output> createOutput(
+@@ -474,6 +509,9 @@ void Output::rebuildLayerStacks(const compositionengine::CompositionRefreshArgs&
+ 
+     outputState.undefinedRegion = undefinedRegion;
+     outputState.dirtyRegion.orSelf(coverage.dirtyRegion);
++    if (outputState.clientTargetDamageValid) {
++        outputState.clientTargetDamage.orSelf(coverage.clientTargetDamage);
++    }
+ }
+ 
+ void Output::collectVisibleLayers(const compositionengine::CompositionRefreshArgs& refreshArgs,
+@@ -684,6 +722,18 @@ void Output::ensureOutputLayerIfVisible(sp<compositionengine::LayerFE>& layerFE,
+     // accumulate to the screen dirty region
+     coverage.dirtyRegion.orSelf(dirty);
+ 
++    // A content-only update can be narrowed after the current per-frame state
++    // (including surfaceDamage) is latched in CompositionEngine::present.
++    // Geometry/exposure changes cannot: keep their complete dirty footprint.
++    // If content and geometry changed together, retain the conservative region
++    // here as well; the later precise contribution is merely redundant.
++    const bool stableCoverage = prevOutputLayer &&
++            visibleRegion.hasSameRects(oldVisibleRegion) &&
++            coveredRegion.hasSameRects(oldCoveredRegion);
++    if (!layerFEState->contentDirty || !stableCoverage) {
++        coverage.clientTargetDamage.orSelf(dirty);
++    }
++
+     // Update accumAboveOpaqueLayers for next (lower) layer
+     coverage.aboveOpaqueLayers.orSelf(opaqueRegion);
+ 
+@@ -754,6 +804,54 @@ void Output::updateCompositionState(const compositionengine::CompositionRefreshA
+             forceClientComposition = false;
+         }
+     }
++
++    if (refreshArgs.updatingOutputGeometryThisFrame) {
++        // A visibility/coverage rebuild can change composed pixels without a
++        // producer buffer update. Seed the next client target conservatively;
++        // ordinary buffer latches are handled below at producer granularity.
++        auto& outputState = editState();
++        outputState.clientTargetDamage.clear();
++        outputState.clientTargetDamageValid = false;
++    } else {
++        accumulateClientTargetDamage(refreshArgs);
++    }
++}
++
++void Output::accumulateClientTargetDamage(
++        const compositionengine::CompositionRefreshArgs& refreshArgs) {
++    auto& outputState = editState();
++    if (!outputState.clientTargetDamageValid) {
++        return;
++    }
++
++    for (auto* layer : getOutputLayersOrderedByZ()) {
++        const auto& layerFE = layer->getLayerFE();
++        const bool queuedThisFrame =
++                std::any_of(refreshArgs.layersWithQueuedFrames.begin(),
++                            refreshArgs.layersWithQueuedFrames.end(),
++                            [&layerFE](const sp<compositionengine::LayerFE>& queuedLayer) {
++                                return queuedLayer.get() == &layerFE;
++                            });
++        const auto* layerState = layerFE.getCompositionState();
++        if (!layerState) {
++            continue;
++        }
++
++        const Region& visibleRegion = layer->getState().visibleRegion;
++        if (!queuedThisFrame) {
++            // Only a freshly queued buffer has producer surface damage. A
++            // property, sideband, or other content update without one must
++            // retain the complete visible footprint which the earlier broad
++            // dirty calculation deliberately deferred to this pass.
++            if (layerState->contentDirty) {
++                outputState.clientTargetDamage.orSelf(visibleRegion);
++            }
++            continue;
++        }
++        const auto preciseDamage =
++                mapSimpleSurfaceDamageToLayerStack(*layerState, visibleRegion);
++        outputState.clientTargetDamage.orSelf(preciseDamage.value_or(visibleRegion));
++    }
+ }
+ 
+ void Output::planComposition() {
+@@ -1446,7 +1544,14 @@ void Output::postFramebuffer() {
+     }
+ 
+     auto& outputState = editState();
++    const bool queuedClientTarget =
++            outputState.usesClientComposition || outputState.flipClientTarget;
+     outputState.dirtyRegion.clear();
++    outputState.clientTargetDamage.clear();
++    // A direct/device-only frame did not queue a client target. Force the next
++    // transition back to client composition to seed the consumer with a full
++    // frame before bounded damage is trusted again.
++    outputState.clientTargetDamageValid = queuedClientTarget;
+     mRenderSurface->flip();
+ 
+     auto frame = presentAndGetFrameFences();
+@@ -1502,6 +1607,8 @@ void Output::renderCachedSets(const CompositionRefreshArgs& refreshArgs) {
+ void Output::dirtyEntireOutput() {
+     auto& outputState = editState();
+     outputState.dirtyRegion.set(outputState.displaySpace.getBoundsAsRect());
++    outputState.clientTargetDamage.clear();
++    outputState.clientTargetDamageValid = false;
+ }
+ 
+ void Output::resetCompositionStrategy() {
+diff --git a/services/surfaceflinger/CompositionEngine/src/OutputCompositionState.cpp b/services/surfaceflinger/CompositionEngine/src/OutputCompositionState.cpp
+index 948c0c9..cbb71db 100644
+--- a/services/surfaceflinger/CompositionEngine/src/OutputCompositionState.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/OutputCompositionState.cpp
+@@ -48,6 +48,10 @@ void OutputCompositionState::dump(std::string& out) const {
+     out.append("\n   ");
+     dumpVal(out, "needsFiltering", needsFiltering);
+ 
++    out.append("\n   ");
++    dumpVal(out, "clientTargetDamageValid", clientTargetDamageValid);
++    dumpVal(out, "clientTargetDamageBounds", clientTargetDamage.getBounds());
++
+     out.append("\n   ");
+     dumpVal(out, "colorMode", toString(colorMode), colorMode);
+     dumpVal(out, "renderIntent", toString(renderIntent), renderIntent);
+diff --git a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+index 5a3af7b..a2924d6 100644
+--- a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+@@ -16,8 +16,9 @@
+ 
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
+-#include <android-base/stringprintf.h>
+ #include <android/native_window.h>
++#include <android-base/stringprintf.h>
++#include <cutils/properties.h>
+ #include <compositionengine/CompositionEngine.h>
+ #include <compositionengine/Display.h>
+ #include <compositionengine/DisplaySurface.h>
+@@ -34,6 +35,10 @@
+ #include <ui/Rect.h>
+ #include <utils/Trace.h>
+ 
++#include <cstdlib>
++#include <limits>
++#include <vector>
++
+ // TODO(b/129481165): remove the #pragma below and fix conversion issues
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wconversion"
+@@ -51,6 +56,59 @@ namespace impl {
+ 
+ constexpr auto DEFAULT_USAGE = GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_TEXTURE;
+ 
++namespace {
++
++void declareClientTargetDamage(ANativeWindow* window, const OutputCompositionState& state) {
++    const auto declareFullDamage = [window] {
++        return native_window_set_surface_damage(window, nullptr, 0);
++    };
++
++    if (!state.clientTargetDamageValid || !state.layerStackSpace.getBounds().isValid() ||
++        state.layerStackSpace.getContent().isEmpty() ||
++        !state.framebufferSpace.getBounds().isValid() ||
++        state.framebufferSpace.getContent().isEmpty()) {
++        const int status = declareFullDamage();
++        ALOGW_IF(status != NO_ERROR, "Unable to declare full client-target damage: %d", status);
++        return;
++    }
++
++    const Rect framebufferBounds = state.framebufferSpace.getBoundsAsRect();
++    Region framebufferDamage =
++            state.layerStackSpace.getTransform(state.framebufferSpace)
++                    .transform(state.clientTargetDamage);
++    framebufferDamage.andSelf(framebufferBounds);
++
++    std::vector<android_native_rect_t> nativeRects;
++    nativeRects.reserve(framebufferDamage.isEmpty() ? 1u
++                                                     : static_cast<size_t>(std::distance(
++                                                               framebufferDamage.begin(),
++                                                               framebufferDamage.end())));
++    for (const Rect& rect : framebufferDamage) {
++        // ANativeWindow receives OpenGL coordinates (bottom-left origin),
++        // while composition-engine regions use a top-left origin.
++        nativeRects.push_back({.left = rect.left,
++                               .top = framebufferBounds.bottom - rect.top,
++                               .right = rect.right,
++                               .bottom = framebufferBounds.bottom - rect.bottom});
++    }
++    if (nativeRects.empty()) {
++        // Zero rectangles means unknown/full damage to ANativeWindow. Preserve
++        // the distinct "nothing changed" state with one empty rectangle.
++        nativeRects.push_back({0, 0, 0, 0});
++    }
++
++    const int status = native_window_set_surface_damage(window, nativeRects.data(),
++                                                        nativeRects.size());
++    if (status != NO_ERROR) {
++        ALOGW("Unable to declare bounded client-target damage (%d); using full frame", status);
++        const int fallbackStatus = declareFullDamage();
++        ALOGW_IF(fallbackStatus != NO_ERROR,
++                 "Unable to declare fallback full client-target damage: %d", fallbackStatus);
++    }
++}
++
++} // namespace
++
+ std::unique_ptr<compositionengine::RenderSurface> createRenderSurface(
+         const compositionengine::CompositionEngine& compositionEngine,
+         compositionengine::Display& display,
+@@ -83,8 +141,19 @@ void RenderSurface::initialize() {
+ 
+     int status = native_window_api_connect(window, NATIVE_WINDOW_API_EGL);
+     ALOGE_IF(status != NO_ERROR, "Unable to connect BQ producer: %d", status);
+-    status = native_window_set_buffers_format(window, HAL_PIXEL_FORMAT_RGBA_8888);
+-    ALOGE_IF(status != NO_ERROR, "Unable to set BQ format to RGBA888: %d", status);
++    char formatProperty[PROPERTY_VALUE_MAX] = {};
++    int32_t compositionFormat = HAL_PIXEL_FORMAT_RGBA_8888;
++    if (property_get("ro.surface_flinger.default_composition_pixel_format",
++                     formatProperty, "") > 0) {
++        char* end = nullptr;
++        const long parsed = strtol(formatProperty, &end, 10);
++        if (end != formatProperty && *end == '\0' && parsed > 0 &&
++            parsed <= std::numeric_limits<int32_t>::max())
++            compositionFormat = static_cast<int32_t>(parsed);
++    }
++    status = native_window_set_buffers_format(window, compositionFormat);
++    ALOGE_IF(status != NO_ERROR, "Unable to set BQ composition format %d: %d",
++             compositionFormat, status);
+     status = native_window_set_usage(window, DEFAULT_USAGE);
+     ALOGE_IF(status != NO_ERROR, "Unable to set BQ usage bits for GPU rendering: %d", status);
+ }
+@@ -220,6 +289,7 @@ void RenderSurface::queueBuffer(base::unique_fd readyFence) {
+         if (mTexture == nullptr) {
+             ALOGE("No buffer is ready for display [%s]", mDisplay.getName().c_str());
+         } else {
++            declareClientTargetDamage(mNativeWindow.get(), state);
+             status_t result = mNativeWindow->queueBuffer(mNativeWindow.get(),
+                                                          mTexture->getBuffer()->getNativeBuffer(),
+                                                          dup(readyFence));
+diff --git a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
+index cf12890..8e236f0 100644
+--- a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
++++ b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
+@@ -823,6 +823,20 @@ TEST_F(OutputUpdateAndWriteCompositionStateTest, doesNothingIfLayers) {
+     mOutput->writeCompositionState(args);
+ }
+ 
++TEST_F(OutputUpdateAndWriteCompositionStateTest,
++       outputGeometryUpdateForcesFullClientTargetDamage) {
++    mOutput->editState().isEnabled = true;
++    mOutput->editState().clientTargetDamageValid = true;
++    mOutput->editState().clientTargetDamage = Region(Rect(1, 2, 3, 4));
++
++    CompositionRefreshArgs args;
++    args.updatingOutputGeometryThisFrame = true;
++    mOutput->updateCompositionState(args);
++
++    EXPECT_FALSE(mOutput->getState().clientTargetDamageValid);
++    EXPECT_TRUE(mOutput->getState().clientTargetDamage.isEmpty());
++}
++
+ TEST_F(OutputUpdateAndWriteCompositionStateTest, doesNothingIfOutputNotEnabled) {
+     InjectedLayer layer1;
+     InjectedLayer layer2;
+@@ -880,6 +894,80 @@ TEST_F(OutputUpdateAndWriteCompositionStateTest, updatesLayerContentForAllLayers
+     mOutput->writeCompositionState(args);
+ }
+ 
++TEST_F(OutputUpdateAndWriteCompositionStateTest, accumulatesPreciseSimpleLayerDamage) {
++    InjectedLayer layer;
++    layer.layerFEState.surfaceDamage = Region(Rect(10, 20, 30, 40));
++    layer.layerFEState.geomBufferSize = Rect(0, 0, 100, 200);
++    layer.layerFEState.geomContentCrop = layer.layerFEState.geomBufferSize;
++    layer.layerFEState.geomLayerBounds = layer.layerFEState.geomBufferSize.toFloatRect();
++    layer.layerFEState.geomLayerTransform = ui::Transform(TR_IDENT, 100, 200);
++    layer.outputLayerState.visibleRegion = Region(Rect(0, 0, 100, 200));
++
++    EXPECT_CALL(*layer.outputLayer, updateCompositionState(true, false, ui::Transform::ROT_0));
++    injectOutputLayer(layer);
++
++    mOutput->editState().isEnabled = true;
++    mOutput->editState().clientTargetDamageValid = true;
++
++    CompositionRefreshArgs args;
++    // scheduleRepaint() sets the broad geometry bit even when output
++    // visibility/coverage is unchanged. A queued buffer must retain its exact
++    // producer damage in that case.
++    args.updatingGeometryThisFrame = true;
++    args.layersWithQueuedFrames.push_back(layer.layerFE);
++    mOutput->updateCompositionState(args);
++
++    EXPECT_THAT(mOutput->getState().clientTargetDamage,
++                RegionEq(Region(Rect(10, 20, 30, 40))));
++}
++
++TEST_F(OutputUpdateAndWriteCompositionStateTest, widensRotatedBufferDamageToVisibleLayer) {
++    InjectedLayer layer;
++    layer.layerFEState.surfaceDamage = Region(Rect(10, 20, 30, 40));
++    layer.layerFEState.geomBufferSize = Rect(0, 0, 100, 200);
++    layer.layerFEState.geomContentCrop = layer.layerFEState.geomBufferSize;
++    layer.layerFEState.geomLayerBounds = layer.layerFEState.geomBufferSize.toFloatRect();
++    layer.layerFEState.geomBufferTransform = HAL_TRANSFORM_ROT_90;
++    layer.outputLayerState.visibleRegion = Region(Rect(0, 0, 100, 200));
++
++    EXPECT_CALL(*layer.outputLayer, updateCompositionState(false, false, ui::Transform::ROT_0));
++    injectOutputLayer(layer);
++
++    mOutput->editState().isEnabled = true;
++    mOutput->editState().clientTargetDamageValid = true;
++
++    CompositionRefreshArgs args;
++    args.layersWithQueuedFrames.push_back(layer.layerFE);
++    mOutput->updateCompositionState(args);
++
++    EXPECT_THAT(mOutput->getState().clientTargetDamage,
++                RegionEq(layer.outputLayerState.visibleRegion));
++}
++
++TEST_F(OutputUpdateAndWriteCompositionStateTest,
++       contentDirtyWithoutQueuedBufferKeepsFullVisibleDamage) {
++    InjectedLayer layer;
++    layer.layerFEState.contentDirty = true;
++    layer.layerFEState.geomBufferSize = Rect(0, 0, 100, 200);
++    layer.layerFEState.geomContentCrop = layer.layerFEState.geomBufferSize;
++    layer.layerFEState.geomLayerBounds = layer.layerFEState.geomBufferSize.toFloatRect();
++    layer.layerFEState.geomLayerTransform = ui::Transform(TR_IDENT, 100, 200);
++    layer.outputLayerState.visibleRegion = Region(Rect(0, 0, 100, 200));
++    layer.outputLayerState.coveredRegion = Region();
++
++    EXPECT_CALL(*layer.outputLayer, updateCompositionState(false, false, ui::Transform::ROT_0));
++    injectOutputLayer(layer);
++
++    mOutput->editState().isEnabled = true;
++    mOutput->editState().clientTargetDamageValid = true;
++
++    CompositionRefreshArgs args;
++    mOutput->updateCompositionState(args);
++
++    EXPECT_THAT(mOutput->getState().clientTargetDamage,
++                RegionEq(layer.outputLayerState.visibleRegion));
++}
++
+ TEST_F(OutputUpdateAndWriteCompositionStateTest, updatesLayerGeometryAndContentForAllLayers) {
+     InjectedLayer layer1;
+     InjectedLayer layer2;
+@@ -1287,6 +1375,7 @@ struct OutputRebuildLayerStacksTest : public testing::Test {
+         state.aboveCoveredLayers = mCoverageAboveCoveredLayersToSet;
+         state.aboveOpaqueLayers = mCoverageAboveOpaqueLayersToSet;
+         state.dirtyRegion = mCoverageDirtyRegionToSet;
++        state.clientTargetDamage = mCoverageClientTargetDamageToSet;
+     }
+ 
+     static const ui::Transform kIdentityTransform;
+@@ -1299,6 +1388,7 @@ struct OutputRebuildLayerStacksTest : public testing::Test {
+     Region mCoverageAboveCoveredLayersToSet;
+     Region mCoverageAboveOpaqueLayersToSet;
+     Region mCoverageDirtyRegionToSet;
++    Region mCoverageClientTargetDamageToSet;
+ };
+ 
+ const ui::Transform OutputRebuildLayerStacksTest::kIdentityTransform{TR_IDENT, 1920, 1080};
+@@ -1379,6 +1469,28 @@ TEST_F(OutputRebuildLayerStacksTest, addsToDirtyRegionWith90Rotation) {
+     EXPECT_THAT(mOutput.mState.dirtyRegion, RegionEq(Region(Rect(0, 0, 1080, 1920))));
+ }
+ 
++TEST_F(OutputRebuildLayerStacksTest, addsGranularDamageWhenPrecisionIsValid) {
++    mOutput.mState.clientTargetDamageValid = true;
++    mOutput.mState.clientTargetDamage = Region(Rect(0, 0, 10, 10));
++    mCoverageClientTargetDamageToSet = Region(Rect(20, 20, 30, 30));
++
++    mOutput.rebuildLayerStacks(mRefreshArgs, mGeomSnapshots);
++
++    const Region expected =
++            Region(Rect(0, 0, 10, 10)) | Region(Rect(20, 20, 30, 30));
++    EXPECT_THAT(mOutput.mState.clientTargetDamage, RegionEq(expected));
++}
++
++TEST_F(OutputRebuildLayerStacksTest, keepsFullFallbackInvalidAcrossRebuild) {
++    mOutput.mState.clientTargetDamageValid = false;
++    mCoverageClientTargetDamageToSet = Region(Rect(20, 20, 30, 30));
++
++    mOutput.rebuildLayerStacks(mRefreshArgs, mGeomSnapshots);
++
++    EXPECT_FALSE(mOutput.mState.clientTargetDamageValid);
++    EXPECT_TRUE(mOutput.mState.clientTargetDamage.isEmpty());
++}
++
+ /*
+  * Output::collectVisibleLayers()
+  */
+@@ -3217,6 +3329,8 @@ TEST_F(OutputPostFramebufferTest, ifNotEnabledDoesNothing) {
+ 
+ TEST_F(OutputPostFramebufferTest, ifEnabledMustFlipThenPresentThenSendPresentCompleted) {
+     mOutput.mState.isEnabled = true;
++    mOutput.mState.clientTargetDamageValid = true;
++    mOutput.mState.clientTargetDamage = Region(Rect(1, 2, 3, 4));
+ 
+     compositionengine::Output::FrameFences frameFences;
+ 
+@@ -3232,6 +3346,9 @@ TEST_F(OutputPostFramebufferTest, ifEnabledMustFlipThenPresentThenSendPresentCom
+     EXPECT_CALL(*mRenderSurface, onPresentDisplayCompleted());
+ 
+     mOutput.postFramebuffer();
++
++    EXPECT_TRUE(mOutput.mState.clientTargetDamage.isEmpty());
++    EXPECT_FALSE(mOutput.mState.clientTargetDamageValid);
+ }
+ 
+ TEST_F(OutputPostFramebufferTest, releaseFencesAreSentToLayerFE) {
+@@ -3296,6 +3413,8 @@ TEST_F(OutputPostFramebufferTest, releaseFencesIncludeClientTargetAcquireFence)
+     EXPECT_CALL(*mLayer3.layerFE, onLayerDisplayed).WillOnce(Return());
+ 
+     mOutput.postFramebuffer();
++
++    EXPECT_TRUE(mOutput.mState.clientTargetDamageValid);
+ }
+ 
+ TEST_F(OutputPostFramebufferTest, releasedLayersSentPresentFence) {
+diff --git a/services/surfaceflinger/CompositionEngine/tests/RenderSurfaceTest.cpp b/services/surfaceflinger/CompositionEngine/tests/RenderSurfaceTest.cpp
+index e5f9ebf..3d8df82 100644
+--- a/services/surfaceflinger/CompositionEngine/tests/RenderSurfaceTest.cpp
++++ b/services/surfaceflinger/CompositionEngine/tests/RenderSurfaceTest.cpp
+@@ -56,6 +56,9 @@ public:
+         EXPECT_CALL(mCompositionEngine, getRenderEngine).WillRepeatedly(ReturnRef(mRenderEngine));
+         EXPECT_CALL(*mNativeWindow, disconnect(NATIVE_WINDOW_API_EGL))
+                 .WillRepeatedly(Return(NO_ERROR));
++        EXPECT_CALL(*mNativeWindow, setSurfaceDamage(_, _))
++                .Times(testing::AnyNumber())
++                .WillRepeatedly(Return(NO_ERROR));
+     }
+ 
+     StrictMock<renderengine::mock::RenderEngine> mRenderEngine;
+@@ -289,6 +292,59 @@ TEST_F(RenderSurfaceTest, queueBufferHandlesClientComposition) {
+     EXPECT_EQ(nullptr, mSurface.mutableTextureForTest().get());
+ }
+ 
++TEST_F(RenderSurfaceTest, queueBufferDeclaresBoundedClientTargetDamage) {
++    const auto buffer = std::make_shared<renderengine::impl::ExternalTexture>(new GraphicBuffer(),
++                                                                              mRenderEngine, false);
++    mSurface.mutableTextureForTest() = buffer;
++
++    impl::OutputCompositionState state;
++    state.usesClientComposition = true;
++    state.clientTargetDamageValid = true;
++    state.clientTargetDamage = Region(Rect(10, 20, 30, 40));
++    state.layerStackSpace = ProjectionSpace(ui::Size(1920, 1080), Rect(0, 0, 1920, 1080));
++    state.framebufferSpace = ProjectionSpace(ui::Size(1920, 1080), Rect(0, 0, 1920, 1080));
++
++    EXPECT_CALL(mDisplay, getState()).WillOnce(ReturnRef(state));
++    EXPECT_CALL(*mNativeWindow, setSurfaceDamage(_, 1u))
++            .WillOnce(testing::Invoke([](const android_native_rect_t* rects, size_t) {
++                EXPECT_EQ(10, rects[0].left);
++                EXPECT_EQ(1060, rects[0].top);
++                EXPECT_EQ(30, rects[0].right);
++                EXPECT_EQ(1040, rects[0].bottom);
++                return NO_ERROR;
++            }));
++    EXPECT_CALL(*mNativeWindow, queueBuffer(buffer->getBuffer()->getNativeBuffer(), -1))
++            .WillOnce(Return(NO_ERROR));
++    EXPECT_CALL(*mDisplaySurface, advanceFrame()).Times(1);
++
++    mSurface.queueBuffer(base::unique_fd());
++}
++
++TEST_F(RenderSurfaceTest, queueBufferKeepsEmptyDamageDistinctFromFullDamage) {
++    const auto buffer = std::make_shared<renderengine::impl::ExternalTexture>(new GraphicBuffer(),
++                                                                              mRenderEngine, false);
++    mSurface.mutableTextureForTest() = buffer;
++
++    impl::OutputCompositionState state;
++    state.usesClientComposition = true;
++    state.clientTargetDamageValid = true;
++    state.layerStackSpace = ProjectionSpace(ui::Size(1920, 1080), Rect(0, 0, 1920, 1080));
++    state.framebufferSpace = ProjectionSpace(ui::Size(1920, 1080), Rect(0, 0, 1920, 1080));
++
++    EXPECT_CALL(mDisplay, getState()).WillOnce(ReturnRef(state));
++    EXPECT_CALL(*mNativeWindow, setSurfaceDamage(_, 1u))
++            .WillOnce(testing::Invoke([](const android_native_rect_t* rects, size_t) {
++                EXPECT_EQ(rects[0].left, rects[0].right);
++                EXPECT_EQ(rects[0].top, rects[0].bottom);
++                return NO_ERROR;
++            }));
++    EXPECT_CALL(*mNativeWindow, queueBuffer(buffer->getBuffer()->getNativeBuffer(), -1))
++            .WillOnce(Return(NO_ERROR));
++    EXPECT_CALL(*mDisplaySurface, advanceFrame()).Times(1);
++
++    mSurface.queueBuffer(base::unique_fd());
++}
++
+ TEST_F(RenderSurfaceTest, queueBufferHandlesFlipClientTargetRequest) {
+     const auto buffer = std::make_shared<renderengine::impl::ExternalTexture>(new GraphicBuffer(),
+                                                                               mRenderEngine, false);

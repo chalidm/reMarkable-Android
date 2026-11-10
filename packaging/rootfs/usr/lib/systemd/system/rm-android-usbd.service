@@ -1,0 +1,29 @@
+[Unit]
+Description=Paper Pro Android USB gadget broker
+After=local-fs.target systemd-tmpfiles-setup.service rm-android-usb-ffs.service
+Wants=rm-android-usb-ffs.service
+Before=rm-android-container.service
+# USB brokerage must never cost the device a reboot: a broken broker only
+# means MTP is unavailable. Every visible gadget reset is journaled and the
+# broker restores the SSH-bearing network topology on failure or restart.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+StartLimitAction=none
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/rm-android-usbd --socket /run/remarkable-android-guest/usb-control.sock --android-state-file /run/remarkable-android-guest/android_usb/android0/state
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/remarkable-android
+ReadWritePaths=/run/remarkable-android-guest
+# /sys is exempt from ProtectSystem=strict, which is what lets the broker
+# write the gadget's configfs; the mount itself happens in rm-android-usb-ffs,
+# which runs in the host namespace.
+
+[Install]
+WantedBy=multi-user.target

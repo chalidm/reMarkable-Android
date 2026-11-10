@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Screen-corner brackets around a quiet contact target: tap-refresh is off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2"
+        android:pathData="M3,9V4H8 M16,4H21V9 M21,15V20H16 M8,20H3V15" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:pathData="M12,8.2a3.8,3.8 0,1 1,0,7.6a3.8,3.8 0,1 1,0,-7.6" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,10.5a1.5,1.5 0,1 1,0,3a1.5,1.5 0,1 1,0,-3" />
+</vector>

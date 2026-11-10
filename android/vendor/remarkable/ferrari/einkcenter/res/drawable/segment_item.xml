@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One segment: solid ink when it is the chosen value, otherwise bare paper.
+     An unavailable control fills nothing (the chosen label stays bold). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <color android:color="@android:color/transparent" />
+    </item>
+    <item android:state_activated="true">
+        <color android:color="@android:color/black" />
+    </item>
+    <item>
+        <color android:color="@android:color/transparent" />
+    </item>
+</selector>

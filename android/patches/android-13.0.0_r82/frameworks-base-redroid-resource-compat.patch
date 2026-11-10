@@ -1,0 +1,50 @@
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+index 9891409a..0c074290 100644
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -572,8 +572,11 @@
+          docked if the dock is configured to enable the accelerometer. -->
+     <bool name="config_supportAutoRotation">true</bool>
+ 
+-    <!-- If true, allows rotation resolver service to help resolve screen rotation. -->
+-    <bool name="config_allowRotationResolver">true</bool>
++    <!-- config_allowRotationResolver is deliberately absent: see
++         DisplayRotation. Defining it here would append a bool to
++         framework-res and shift the id of every bool declared after it,
++         which breaks a services.jar built here against the pinned reDroid
++         base's framework-res. -->
+ 
+     <!-- If true, the screen can be rotated via the accelerometer in all 4
+          rotations as the default behavior. -->
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index 01c6b550..17a8a76b 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -1754,7 +1754,6 @@
+   <java-symbol type="bool" name="config_perDisplayFocusEnabled" />
+   <java-symbol type="bool" name="config_showNavigationBar" />
+   <java-symbol type="bool" name="config_supportAutoRotation" />
+-  <java-symbol type="bool" name="config_allowRotationResolver" />
+   <java-symbol type="bool" name="config_dockedStackDividerFreeSnapMode" />
+   <java-symbol type="dimen" name="docked_stack_divider_thickness" />
+   <java-symbol type="dimen" name="docked_stack_divider_insets" />
+diff --git a/services/core/java/com/android/server/wm/DisplayRotation.java b/services/core/java/com/android/server/wm/DisplayRotation.java
+index 6107aa73..6678fb3e 100644
+--- a/services/core/java/com/android/server/wm/DisplayRotation.java
++++ b/services/core/java/com/android/server/wm/DisplayRotation.java
+@@ -266,8 +266,13 @@ public class DisplayRotation {
+ 
+         mSupportAutoRotation =
+                 mContext.getResources().getBoolean(R.bool.config_supportAutoRotation);
+-        mAllowRotationResolver =
+-                mContext.getResources().getBoolean(R.bool.config_allowRotationResolver);
++        // Was R.bool.config_allowRotationResolver, whose AOSP default is true.
++        // The pinned reDroid base predates that resource, and adding a bool to
++        // framework-res renumbers every bool declared after it - so a
++        // services.jar built here would read all of them off by one against
++        // the base's resources. The rotation resolver needs a sensor service
++        // this device does not have, so the value is inert either way.
++        mAllowRotationResolver = true;
+         mLidOpenRotation = readRotation(R.integer.config_lidOpenRotation);
+         mCarDockRotation = readRotation(R.integer.config_carDockRotation);
+         mDeskDockRotation = readRotation(R.integer.config_deskDockRotation);

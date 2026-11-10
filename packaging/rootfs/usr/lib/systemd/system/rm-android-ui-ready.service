@@ -1,0 +1,11 @@
+[Unit]
+Description=Release the Android startup screen after provisioned Home is exact and quiet
+After=rm-android-boot-success.service
+Requires=rm-android-boot-success.service
+PartOf=rm-android-container.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/remarkable-android/ack-android-ui
+TimeoutStartSec=250
+RemainAfterExit=yes

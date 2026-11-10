@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+# Non-destructive. Service activity alone does not prove the guest can reach it.
+set -euo pipefail
+guest_root=/run/remarkable-android-guest
+failures=0
+check() {
+    local label=$1
+    shift
+    if "$@"; then printf 'PASS  %s\n' "$label";
+    else printf 'FAIL  %s\n' "$label" >&2; failures=$((failures + 1)); fi
+}
+socket_owner() {
+    [[ -S "$1" && ! -L "$1" && $(stat -c %u:%g:%a "$1") == "0:$2:660" ]]
+}
+for pair in usb-control.sock:1000 bt-hci.sock:1002; do
+    check "guest-facing ${pair%:*} has the expected owner and mode" \
+        socket_owner "$guest_root/${pair%:*}" "${pair#*:}"
+done
+check 'guest USB state is seeded before Android starts' grep -Eq \
+    '^(DISCONNECTED|CONNECTED|CONFIGURED)$' "$guest_root/android_usb/android0/state"
+check 'guest Bluetooth address is published' grep -Eq \
+    '^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$' "$guest_root/bt-bdaddr"
+check 'USB broker is active' systemctl -q is-active rm-android-usbd
+check 'Bluetooth broker is active' systemctl -q is-active rm-android-btd
+if [[ ${1:-} == --host-only ]]; then
+    (( failures == 0 )); exit
+fi
+[[ $# == 0 ]] || { echo 'Usage: check-guest-interfaces [--host-only]' >&2; exit 2; }
+# These are the native clients' real primary identities. Do not grant a test
+# peer extra groups or mistake host-root access for guest reachability.
+check 'Android system can traverse the USB interface' /usr/bin/runc exec \
+    --user 1000:1000 rm-android /system/bin/sh -c '
+        test -S /dev/remarkable/usb-control.sock &&
+        test -r /dev/remarkable/android_usb/android0/state
+    ' </dev/null
+check 'Android Bluetooth can traverse its interface' /usr/bin/runc exec \
+    --user 1002:1002 rm-android /system/bin/sh -c '
+        test -S /dev/remarkable/bt-hci.sock && test -r /dev/remarkable/bt-bdaddr
+    ' </dev/null
+usb="$(/usr/bin/runc exec --user 1000:1000 rm-android /system/bin/dumpsys usb </dev/null)"
+check 'UsbDeviceManager was constructed' grep -Fq device_manager <<< "$usb"
+state="$(head -n 1 "$guest_root/android_usb/android0/state" 2>/dev/null || true)"
+[[ -n "$state" ]] && check 'Android observes the host USB state' \
+    grep -Fq "kernel_state=$state" <<< "$usb"
+(( failures == 0 ))

@@ -1,0 +1,144 @@
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index 46141940..0fde0099 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -2189,9 +2189,17 @@ public final class SystemServer implements Dumpable {
+             }
+             t.traceEnd();
+ 
++            // reMarkable keeps the physical gadget in the host namespace and
++            // intentionally advertises neither USB-host nor USB-accessory
++            // hardware.  The broker property is therefore the product's
++            // explicit UsbService start gate; UsbService itself still creates
++            // only the device manager backed by /dev/remarkable/android_usb.
++            final boolean hostBrokeredUsb = SystemProperties.getBoolean(
++                    "ro.vendor.remarkable.usb_broker", false);
+             if (mPackageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
+                     || mPackageManager.hasSystemFeature(
+                     PackageManager.FEATURE_USB_ACCESSORY)
++                    || hostBrokeredUsb
+                     || isEmulator) {
+                 // Manage USB host and device support
+                 t.traceBegin("StartUsbService");
+diff --git a/services/usb/java/com/android/server/usb/UsbDeviceManager.java b/services/usb/java/com/android/server/usb/UsbDeviceManager.java
+index 468bf171..9ca9ff98 100644
+--- a/services/usb/java/com/android/server/usb/UsbDeviceManager.java
++++ b/services/usb/java/com/android/server/usb/UsbDeviceManager.java
+@@ -62,6 +62,7 @@ import android.hidl.manager.V1_0.IServiceManager;
+ import android.hidl.manager.V1_0.IServiceNotification;
+ import android.os.BatteryManager;
+ import android.os.Environment;
++import android.os.FileObserver;
+ import android.os.FileUtils;
+ import android.os.Handler;
+ import android.os.HwBinder;
+@@ -135,15 +136,15 @@ public class UsbDeviceManager implements ActivityTaskManagerInternal.ScreenObser
+     private static final String ACCESSORY_START_MATCH =
+             "DEVPATH=/devices/virtual/misc/usb_accessory";
+     private static final String FUNCTIONS_PATH =
+-            "/sys/class/android_usb/android0/functions";
++            "/dev/remarkable/android_usb/android0/functions";
+     private static final String STATE_PATH =
+-            "/sys/class/android_usb/android0/state";
++            "/dev/remarkable/android_usb/android0/state";
+     private static final String RNDIS_ETH_ADDR_PATH =
+-            "/sys/class/android_usb/android0/f_rndis/ethaddr";
++            "/dev/remarkable/android_usb/android0/f_rndis/ethaddr";
+     private static final String AUDIO_SOURCE_PCM_PATH =
+-            "/sys/class/android_usb/android0/f_audio_source/pcm";
++            "/dev/remarkable/android_usb/android0/f_audio_source/pcm";
+     private static final String MIDI_ALSA_PATH =
+-            "/sys/class/android_usb/android0/f_midi/alsa";
++            "/dev/remarkable/android_usb/android0/f_midi/alsa";
+ 
+     private static final int MSG_UPDATE_STATE = 0;
+     private static final int MSG_ENABLE_ADB = 1;
+@@ -209,6 +210,7 @@ public class UsbDeviceManager implements ActivityTaskManagerInternal.ScreenObser
+     @GuardedBy("mLock")
+     private String[] mAccessoryStrings;
+     private final UEventObserver mUEventObserver;
++    private final FileObserver mStateFileObserver;
+ 
+     private static Set<Integer> sDenyInterfaces;
+     private HashMap<Long, FileDescriptor> mControlFds;
+@@ -266,6 +268,15 @@ public class UsbDeviceManager implements ActivityTaskManagerInternal.ScreenObser
+         }
+     }
+ 
++    private void updateStateFromBrokerFile() {
++        try {
++            String state = FileUtils.readTextFile(new File(STATE_PATH), 0, null).trim();
++            mHandler.updateState(state);
++        } catch (IOException e) {
++            Slog.e(TAG, "Cannot read brokered USB state", e);
++        }
++    }
++
+     @Override
+     public void onKeyguardStateChanged(boolean isShowing) {
+         int userHandle = ActivityManager.getCurrentUser();
+@@ -338,6 +349,26 @@ public class UsbDeviceManager implements ActivityTaskManagerInternal.ScreenObser
+             startAccessoryMode();
+         }
+ 
++        if (UsbHandler.IS_HOST_BROKERED_USB) {
++            final File stateFile = new File(STATE_PATH);
++            mStateFileObserver = new FileObserver(
++                    stateFile.getParent(), FileObserver.CLOSE_WRITE
++                            | FileObserver.MOVED_TO | FileObserver.CREATE) {
++                @Override
++                public void onEvent(int event, String path) {
++                    if (stateFile.getName().equals(path)) {
++                        updateStateFromBrokerFile();
++                    }
++                }
++            };
++            mStateFileObserver.startWatching();
++            // The handler read once during construction. Read again after the
++            // directory watch is armed to close the only possible update gap.
++            updateStateFromBrokerFile();
++        } else {
++            mStateFileObserver = null;
++        }
++
+         BroadcastReceiver portReceiver = new BroadcastReceiver() {
+             @Override
+             public void onReceive(Context context, Intent intent) {
+@@ -505,6 +536,15 @@ public class UsbDeviceManager implements ActivityTaskManagerInternal.ScreenObser
+ 
+     abstract static class UsbHandler extends Handler {
+ 
++        // The Paper Pro keeps UsbDeviceManager alive with a synthetic state
++        // file while a host daemon owns the real configfs gadget. That tree
++        // cannot emit the reconnect uevent AOSP normally uses to cancel its
++        // enumeration watchdog, so a successful brokered HAL transaction is
++        // itself the completion signal. A directory FileObserver above carries
++        // the real DISCONNECTED/CONNECTED/CONFIGURED edges instead.
++        protected static final boolean IS_HOST_BROKERED_USB = SystemProperties.getBoolean(
++                "ro.vendor.remarkable.usb_broker", false);
++
+         // current USB state
+         private boolean mHostConnected;
+         private boolean mUsbAccessoryConnected;
+@@ -2177,7 +2217,7 @@ public class UsbDeviceManager implements ActivityTaskManagerInternal.ScreenObser
+                             SET_FUNCTIONS_TIMEOUT_MS - SET_FUNCTIONS_LEEWAY_MS);
+                     sendMessageDelayed(MSG_SET_FUNCTIONS_TIMEOUT, chargingFunctions,
+                             SET_FUNCTIONS_TIMEOUT_MS);
+-                    if (mConnected) {
++                    if (mConnected && !IS_HOST_BROKERED_USB) {
+                         // Only queue timeout of enumeration when the USB is connected
+                         sendMessageDelayed(MSG_FUNCTION_SWITCH_TIMEOUT, chargingFunctions,
+                                 SET_FUNCTIONS_TIMEOUT_MS + ENUMERATION_TIME_OUT_MS);
+diff --git a/services/usb/java/com/android/server/usb/UsbService.java b/services/usb/java/com/android/server/usb/UsbService.java
+index 86f877fc..f8436c36 100644
+--- a/services/usb/java/com/android/server/usb/UsbService.java
++++ b/services/usb/java/com/android/server/usb/UsbService.java
+@@ -179,7 +179,7 @@ public class UsbService extends IUsbManager.Stub {
+         if (pm.hasSystemFeature(PackageManager.FEATURE_USB_HOST)) {
+             mHostManager = new UsbHostManager(context, mAlsaManager, mPermissionManager);
+         }
+-        if (new File("/sys/class/android_usb").exists()) {
++        if (new File("/dev/remarkable/android_usb").exists()) {
+             mDeviceManager = new UsbDeviceManager(context, mAlsaManager, mSettingsManager,
+                     mPermissionManager);
+         }

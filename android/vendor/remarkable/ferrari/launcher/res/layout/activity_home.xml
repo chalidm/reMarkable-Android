@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- E-ink desktop structure: oversized light clock with date and battery
+     above a rule, a paged application grid, and a bottom bar whose actions
+     are words, not icons. The grid never scrolls; PREV/NEXT swap whole pages
+     so the panel sees one full redraw per navigation. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/home_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/paper"
+    android:paddingStart="@dimen/screen_margin_horizontal"
+    android:paddingEnd="@dimen/screen_margin_horizontal">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/header_margin_top">
+
+        <TextView
+            android:id="@+id/clock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textSize="@dimen/clock_text_size"
+            android:textColor="@color/ink"
+            android:fontFamily="sans-serif-light"
+            android:includeFontPadding="false"
+            android:singleLine="true" />
+
+        <TextView
+            android:id="@+id/battery"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|top"
+            android:layout_marginTop="12dp"
+            android:textSize="@dimen/meta_text_size"
+            android:textColor="@color/ink"
+            android:fontFamily="sans-serif-medium"
+            android:singleLine="true" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/date"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textSize="@dimen/meta_text_size"
+        android:textColor="@color/ink"
+        android:fontFamily="sans-serif-medium"
+        android:textAllCaps="true"
+        android:letterSpacing="0.08"
+        android:singleLine="true" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/rule_thickness"
+        android:layout_marginTop="24dp"
+        android:background="@color/ink" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/grid"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="16dp"
+        android:layout_marginBottom="16dp"
+        android:scrollbars="none"
+        android:overScrollMode="never" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/footer_height"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/pager_previous"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/pager_button_height"
+            android:minWidth="@dimen/pager_button_min_width"
+            android:gravity="center"
+            android:background="@drawable/pager_button_background"
+            android:textColor="@color/cell_foreground"
+            android:textSize="@dimen/pager_text_size"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.08"
+            android:text="@string/pager_previous" />
+
+        <TextView
+            android:id="@+id/pager_position"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:textColor="@color/ink"
+            android:textSize="@dimen/pager_text_size"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.08" />
+
+        <TextView
+            android:id="@+id/rearrange_done"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/pager_button_height"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:visibility="gone"
+            android:background="@drawable/pager_button_background"
+            android:textColor="@color/cell_foreground"
+            android:textSize="@dimen/pager_text_size"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.08"
+            android:text="@string/rearrange_done" />
+
+        <TextView
+            android:id="@+id/pager_next"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/pager_button_height"
+            android:minWidth="@dimen/pager_button_min_width"
+            android:gravity="center"
+            android:background="@drawable/pager_button_background"
+            android:textColor="@color/cell_foreground"
+            android:textSize="@dimen/pager_text_size"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.08"
+            android:text="@string/pager_next" />
+    </LinearLayout>
+</LinearLayout>

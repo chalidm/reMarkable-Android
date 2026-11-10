@@ -1,0 +1,7 @@
+# NOTICE aliases present in the pinned binary base but absent from the exact
+# locally built Android 13 user product. The runtime audit subtracts only these
+# two reviewed entries for a release-keys/user image; every other difference
+# still fails. The source archive retains the complete superset and its mapped
+# libcore/ART projects, so no source coverage is lost.
+GPL-CPE	android_arm64_armv8-a
+GPL-CPE	art/openjdkjvmti

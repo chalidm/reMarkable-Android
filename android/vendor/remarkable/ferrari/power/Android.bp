@@ -1,0 +1,23 @@
+// Functional AIDL power HAL. Framework boosts stay inside Android only long
+// enough to cross the host control socket; the host owns cpufreq and thermal
+// policy and restores every temporary minimum-frequency change.
+cc_binary {
+    name: "android.hardware.power-service.ferrari",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.power-service.ferrari.rc"],
+    vintf_fragments: ["android.hardware.power-service.ferrari.xml"],
+    srcs: [
+        "main.cpp",
+        "Power.cpp",
+    ],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+        "android.hardware.power-V3-ndk",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

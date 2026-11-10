@@ -1,0 +1,66 @@
+diff --git a/src/quill.h b/src/quill.h
+index 681887d..643d19e 100644
+--- a/src/quill.h
++++ b/src/quill.h
+@@ -29,6 +29,9 @@ int quill_format(void);
+ unsigned char *quill_buffer(void);
+ 
+ // Raw swap. content_type: QUILL_CONTENT_MONO or QUILL_CONTENT_COLOR.
++// Note: content_type is ignored against OS 3.28 and later, which removed
++// EPContentType from the vendor swap and classifies content in the engine.
++// It is still validated and still honoured on 3.27 and earlier.
+ // Rectangles are clipped to the panel. Beware: full_refresh may be promoted
+ // to a panel-wide operation by the vendor backend even for a small rectangle;
+ // use the semantic partial wrappers for interactive/local cleanup work.
+diff --git a/src/vendor_probe.cpp b/src/vendor_probe.cpp
+index b974648..a95b6b7 100644
+--- a/src/vendor_probe.cpp
++++ b/src/vendor_probe.cpp
+@@ -180,18 +180,40 @@ int initialize(FramebufferView *view) {
+     return 0;
+ }
+ 
++// Two vendor generations, distinguished by whether swapBuffers still takes an
++// EPContentType. OS 3.28 removed the content-map concept outright - EPContentMap
++// and the epimageutils content scanners went with it - so the engine now decides
++// mono vs colour itself and the caller only supplies a screen mode. Both forms
++// are bound so one shim serves either stock root; they never coexist in one
++// library, so whichever resolves is the generation we are running against.
++using SwapWithContent = unsigned long (*)(void *, QRect, int, int, int);
++using SwapPlain = unsigned long (*)(void *, QRect, int, int);
++
++struct SwapEntry {
++    SwapWithContent with_content;
++    SwapPlain plain;
++};
++
+ unsigned long swap(const QRect &rect, int content_type, int mode, bool complete) {
+-    using Swap = unsigned long (*)(void *, QRect, int, int, int);
+-    static Swap function = [] {
+-        auto resolved = reinterpret_cast<Swap>(dlsym(
++    static SwapEntry entry = [] {
++        SwapEntry resolved{};
++        resolved.plain = reinterpret_cast<SwapPlain>(dlsym(
+             RTLD_DEFAULT,
+-            "_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
+-        if (!resolved)
++            "_ZN13EPFramebuffer11swapBuffersE5QRect12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
++        if (!resolved.plain)
++            resolved.with_content = reinterpret_cast<SwapWithContent>(dlsym(
++                RTLD_DEFAULT,
++                "_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
++        if (!resolved.plain && !resolved.with_content)
+             std::fputs("quill: EPFramebuffer::swapBuffers unavailable\n", stderr);
+         return resolved;
+     }();
+-    if (!function || !vendor_instance) return 0;
+-    return function(vendor_instance, rect, content_type, mode, complete ? 1 : 0);
++    if (!vendor_instance) return 0;
++    if (entry.plain)
++        return entry.plain(vendor_instance, rect, mode, complete ? 1 : 0);
++    if (entry.with_content)
++        return entry.with_content(vendor_instance, rect, content_type, mode, complete ? 1 : 0);
++    return 0;
+ }
+ 
+ } // namespace quill_vendor

@@ -1,0 +1,18 @@
+// Paper Pro Bluetooth vendor library. android.hardware.bluetooth@1.1-service
+// dlopens exactly "libbt-vendor.so", so the module keeps that stem.
+cc_library_shared {
+    name: "libbt-vendor",
+    proprietary: true,
+    srcs: ["bt_vendor_ferrari.c"],
+    header_libs: ["libbluetooth_headers_ferrari"],
+    shared_libs: [
+        "liblog",
+    ],
+    cflags: ["-Wall", "-Werror"],
+}
+
+cc_library_headers {
+    name: "libbluetooth_headers_ferrari",
+    proprietary: true,
+    export_include_dirs: ["include"],
+}

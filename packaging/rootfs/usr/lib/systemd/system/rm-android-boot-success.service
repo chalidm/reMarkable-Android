@@ -1,0 +1,18 @@
+[Unit]
+Description=Acknowledge Android only after the complete host/container stack is ready
+After=rm-android-container.service
+Requires=rm-android-container.service
+FailureAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/remarkable-android/ack-android-boot
+# A container restart is a new Android boot even though /run survives it. The
+# Requires= relationship stops this unit with the container, so clear the
+# motion readiness lease at that exact boundary.
+ExecStopPost=-/bin/rm -f /run/remarkable-android/android-ready
+TimeoutStartSec=270
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

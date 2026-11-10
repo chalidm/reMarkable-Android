@@ -1,0 +1,10 @@
+# Shadows the base image's rootcanal (simulated) Bluetooth HAL. That build
+# emulates a controller in software and CFI-aborts on this device; the real
+# controller is served by android.hardware.bluetooth@1.1-service against the
+# host HCI bridge instead.
+service vendor.bluetooth-1-1.sim /vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim
+    class hal
+    user bluetooth
+    group bluetooth
+    disabled
+    oneshot

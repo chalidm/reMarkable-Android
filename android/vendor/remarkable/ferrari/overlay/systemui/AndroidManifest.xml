@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Enabled immutably by product/overlay/config/config.xml, not by OverlayManager
+     state in /data, so a preserved data image cannot disable it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.eink.systemui"
+    android:versionCode="40">
+    <application android:hasCode="false" />
+    <overlay android:targetPackage="com.android.systemui"
+        android:priority="10"
+        android:isStatic="false" />
+</manifest>

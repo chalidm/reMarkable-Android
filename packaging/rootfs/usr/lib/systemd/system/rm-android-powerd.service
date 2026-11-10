@@ -1,0 +1,30 @@
+[Unit]
+Description=Paper Pro Android power-button broker
+After=rm-android-container.service
+# BindsTo rather than Requires so the broker also follows the container down if
+# it dies rather than being stopped cleanly; the container pulls this unit back
+# up through its Wants=, which is what makes a container restart leave a working
+# power button behind.
+BindsTo=rm-android-container.service
+# A crash-looping power broker must never take the whole stack down with it;
+# unlike the display/ink bridges the panel does not depend on it.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/rm-android-powerd --power /dev/input/event0 --runc /usr/bin/runc --container rm-android --sleep-control /run/remarkable-android-guest/sleep-control.sock
+Restart=on-failure
+RestartSec=2
+Nice=-2
+NoNewPrivileges=yes
+ProtectSystem=strict
+# read-only, not yes: a development override may run a replacement daemon
+# from /home through a /run ExecStart drop-in.
+ProtectHome=read-only
+# /run/rm-session carries the double-tap session request to the broker.
+ReadWritePaths=/run/remarkable-android /run/remarkable-android-guest /run/rm-session
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

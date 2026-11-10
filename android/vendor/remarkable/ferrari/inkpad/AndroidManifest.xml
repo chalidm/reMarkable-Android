@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- versionCode must stay ahead of the platform SDK level: with no explicit
+     value the build injects it (33 here), and PackageManager refuses to
+     replace a system app with a lower one - a stale scan then survives every
+     rebuild. Bump this whenever the app changes. -->
+<manifest android:versionCode="48" android:versionName="1.6"
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.inkpad"
+    android:sharedUserId="android.uid.system"
+    android:sharedUserMaxSdkVersion="32">
+
+    <!-- On clean Android 13 installs the legacy shared UID is ignored. The
+         paired signature permissions below grant only the common host gate
+         and predictive-ink role; rm-inkd verifies both kernel peer groups. -->
+
+    <uses-permission android:name="com.remarkable.permission.HOST_CONTROL" />
+    <uses-permission android:name="com.remarkable.permission.HOST_INK_CONTROL" />
+
+    <!-- Drawn in software on purpose. A hardware-accelerated View records a
+         display list over its whole bounds, so a one-segment pen movement
+         still re-uploads the page; software drawing hands onDraw the real
+         damage rectangle, which is what makes per-segment invalidation
+         actually cheap. On an e-ink panel there is no animation to make the
+         GPU worth its memory here. -->
+    <application
+        android:label="@string/app_label"
+        android:icon="@drawable/ic_inkpad"
+        android:theme="@style/Theme.InkPad"
+        android:allowBackup="false"
+        android:supportsRtl="false"
+        android:hardwareAccelerated="false">
+        <activity android:name=".DrawActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:configChanges="keyboard|keyboardHidden|navigation|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

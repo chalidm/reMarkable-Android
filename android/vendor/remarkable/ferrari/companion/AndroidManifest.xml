@@ -1,0 +1,50 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.android"
+    android:sharedUserId="android.uid.system"
+    android:sharedUserMaxSdkVersion="32"
+    android:versionCode="112" android:versionName="112">
+    <!-- Keep the legacy sharedUserId declaration only so an existing
+         development data image can still parse the package. Android 13's
+         sharedUserMaxSdkVersion migration ignores it on every clean install,
+         gives this app a unique UID, and grants only the signature permission
+         GIDs below. The host rejects legacy UID 1000 app callers fail closed;
+         production releases therefore always ship a fresh data image.
+
+         versionCode must exceed the copy already in a data image, or
+         PackageManager keeps the old record. -->
+    <uses-permission android:name="com.remarkable.permission.HOST_CONTROL" />
+    <uses-permission android:name="com.remarkable.permission.HOST_POWER_CONTROL" />
+    <application android:label="Paper Pro controls"
+        android:icon="@drawable/ic_paper_pro_controls"
+        android:roundIcon="@drawable/ic_paper_pro_controls"
+        android:theme="@style/AppTheme"
+        android:allowBackup="false" android:supportsRtl="true">
+        <!-- A separate launcher icon gives the rebootless handoff the same
+             reachability as a normal app. It uses the existing authenticated
+             host RPC and never selects a boot slot itself. A launcher entry
+             must be exported, so the activity only sends the request after a
+             tap on its own confirmation button. -->
+        <activity android:name=".SwitchToStockActivity"
+            android:label="Switch to reMarkable"
+            android:icon="@drawable/ic_switch_to_remarkable"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Launched by the host power daemon on a long power-button press
+             through `am start` in a root `runc exec`. Root may start an
+             activity that is not exported, so other apps cannot open this
+             menu. It takes no parameters and only offers host power RPCs. -->
+        <activity android:name=".PowerMenuActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.Light.Dialog.NoActionBar"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:screenOrientation="portrait" />
+    </application>
+</manifest>

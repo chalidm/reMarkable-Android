@@ -1,0 +1,15 @@
+// E-Ink Center: user picks a display waveform per foreground app; a
+// privileged foreground watcher applies the selection through the host
+// control socket (docs/EINK_UI.md, docs/PERFORMANCE.md). System priv-app
+// (not product) so platform_apis composes with the product-partition
+// interface enforcement, as with the companion.
+android_app {
+    name: "EinkCenter",
+    srcs: ["src/**/*.java"],
+    static_libs: ["RemarkableHostInkAccess"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    privileged: true,
+    platform_apis: true,
+}

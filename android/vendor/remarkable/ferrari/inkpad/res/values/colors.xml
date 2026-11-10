@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#ff000000</color>
+    <color name="paper">#ffffffff</color>
+    <!-- For the diagnostics readout, which should be legible without
+         competing with the controls. -->
+    <color name="ink_soft">#ff5a5a5a</color>
+</resources>

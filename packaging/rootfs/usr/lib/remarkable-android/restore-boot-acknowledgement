@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+set -euo pipefail
+
+# Give the running Android root back the acknowledgement this boot already
+# earned, after a resume.
+#
+# Vendor U-Boot counts every power-on of the selected root, and a resume from
+# hibernation is a power-on: it increments the root's failure counter although
+# no boot unit runs again. Stock hibernates after four hours of sleep and
+# clears the counter in its own sleep hook, which the Android slot masks along
+# with the other stock boot writers. Without this, every hibernation during a
+# reMarkable session added one and the fourth wake fell back to stock.
+#
+# Only a boot that ack-android-boot acknowledged qualifies, and only while the
+# Android root is still the one running and selected. Anything else leaves the
+# counter alone: a boot that never proved Android healthy keeps failing closed,
+# and a fallback that U-Boot has already chosen is never undone.
+
+config="${RM_ANDROID_DEVICE_ENV:-/etc/remarkable-android/device.env}"
+marker="${RM_ANDROID_BOOT_ACK_MARKER:-/run/remarkable-android-slot/acknowledged-boot}"
+boot_id_file="${RM_ANDROID_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+slotctl="${RM_ANDROID_SLOTCTL:-/usr/sbin/rm-slotctl}"
+
+leave() {
+    echo "Boot acknowledgement not restored: $1"
+    exit 0
+}
+
+[[ -r "$config" ]] || leave "missing $config"
+# shellcheck disable=SC1090
+source "$config"
+for name in RM_MMC_DEVICE RM_ROOT_STATE_SYSFS RM_STOCK_SLOT RM_ANDROID_SLOT; do
+    [[ -n "${!name:-}" ]] || leave "missing $name in $config"
+done
+[[ "$RM_STOCK_SLOT" =~ ^[ab]$ && "$RM_ANDROID_SLOT" =~ ^[ab]$ &&
+   "$RM_STOCK_SLOT" != "$RM_ANDROID_SLOT" ]] || leave "invalid slot mapping"
+
+[[ -r "$marker" ]] || leave "this boot was never acknowledged"
+boot_id="$(tr -d '\n' < "$boot_id_file")"
+[[ -n "$boot_id" && "$(cat "$marker")" == "slot=$RM_ANDROID_SLOT boot_id=$boot_id" ]] ||
+    leave "the acknowledgement belongs to another boot"
+running="$(tr -d '\n' < "$RM_ROOT_STATE_SYSFS" 2>/dev/null || true)"
+[[ "$running" == "$RM_ANDROID_SLOT" ]] || leave "U-Boot started root '$running', not Android"
+
+error_path="$(dirname "$RM_ROOT_STATE_SYSFS")/root${RM_ANDROID_SLOT}_errcnt"
+count="$(tr -d '\n' < "$error_path")"
+[[ "$count" =~ ^[0-9]+$ ]] || {
+    echo "Unreadable Android failure counter: $error_path" >&2
+    exit 1
+}
+# The common case: a suspend to RAM does not pass through U-Boot.
+(( count != 0 )) || exit 0
+
+selected="$("$slotctl" status --device "$RM_MMC_DEVICE" \
+    --root-state "$RM_ROOT_STATE_SYSFS" 2>/dev/null | sed -n 's/^selected_slot=//p' || true)"
+[[ "$selected" == "$RM_ANDROID_SLOT" ]] || leave "Android is not the selected boot target"
+
+printf '0\n' > "$error_path"
+[[ "$(tr -d '\n' < "$error_path")" == 0 ]] || {
+    echo "Android failure-counter read-back failed" >&2
+    exit 1
+}
+echo "Boot acknowledgement restored after resume: Android failure counter $count -> 0"

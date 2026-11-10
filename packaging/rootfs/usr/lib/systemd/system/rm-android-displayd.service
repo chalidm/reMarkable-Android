@@ -1,0 +1,91 @@
+[Unit]
+Description=reMarkable Android e-ink display bridge
+Requires=rm-android-home-unlock.service
+After=rm-android-home-unlock.service
+After=local-fs.target systemd-udev-settle.service rm-android-sleepd.service
+Before=rm-android-container.service
+Wants=rm-android-sleepd.service
+RequiresMountsFor=/home/root/.local/share/remarkable-android
+StartLimitIntervalSec=120
+StartLimitBurst=3
+StartLimitAction=reboot
+
+[Service]
+# gpu-prepare and the container must not run against a process that exists but
+# is still initializing Quill. displayd sends READY=1 only after both broker
+# sockets and every owned worker are live.
+Type=notify
+NotifyAccess=main
+EnvironmentFile=/etc/remarkable-android/device.env
+ExecStart=/usr/sbin/rm-android-displayd --backend quill --socket /run/remarkable-android-guest/frame.sock --socket-gid 1003 --quill-library /usr/lib/libquill.so --mode-file /run/remarkable-android-guest/display-mode --tuning-file /run/remarkable-android/display-tuning --color-file /run/remarkable-android/display-color-adjustment --settled-refresh-request /run/remarkable-android/settled-refresh-request --touch-device /dev/remarkable-touch --color-full-settle-ms 50 --settled-refresh-quiet-ms 600 --standby-image /home/root/.local/share/remarkable-android/standby.raw --standby-overlay /var/lib/remarkable-android/standby-overlay.rgba --standby-request /run/remarkable-android/standby-request --standby-freeze /run/remarkable-android/standby-base-frozen --standby-settle-ms 2500 --transition-image /usr/share/remarkable-android/session-switching.jpg --transition-flag /run/rm-session/switching-frame --startup-image /usr/share/remarkable-android/android-starting.jpg --startup-gate-active /run/remarkable-android/startup-gate-active --startup-ready-request /run/remarkable-android/ui-ready-request --startup-ready /run/remarkable-android/ui-ready --startup-quiet-ms 800
+Environment=LD_LIBRARY_PATH=/usr/lib/plugins/scenegraph:/usr/lib
+# libqsgepaper defaults this to 28 C.  Android's normal GPU/SoC load leaves
+# the panel sensor around 30-32 C, so the vendor can schedule a delayed T-mode
+# transition after a quiet update. Keep ordinary Android operation below that
+# secondary temperature transition; small clocks and indicators use displayd's
+# bounded exact-small partial actuator.
+# Keep the temperature compensation available for a genuinely warm panel,
+# while avoiding it throughout the normal Android operating band.
+Environment=EPFB_HIGHTEMP_TMODE_THRESHOLD=35
+# The vendor ACEP2 engine otherwise arms its private automatic PMode transition
+# after explicit swaps. On Android that transition re-drives already-settled
+# colour about 30 seconds after a clean and three seconds after later clock
+# updates. Quill verifies the pinned backend vtable, invoker RTTI, QTimer layout,
+# interval and owner thread before suppressing only that timer. Set 0 in a
+# drop-in to restore stock PMode without rebuilding.
+Environment=RM_DISPLAYD_DISABLE_VENDOR_AUTO_PMODE=1
+# Color clean's exact, neutral application-content exception must not re-drive
+# settled colour pigment. Keep this explicit so a device A/B can restore mono,
+# animation, UI or content in a drop-in without rebuilding displayd. System-bar
+# clocks use their separately bounded, padded static-UI actuator.
+Environment=RM_DISPLAYD_COLOR_CLEAN_SMALL_WAVEFORM=pen
+# Latest-frame motion enters only from a real drag. Stale packets are discarded
+# from metadata until HWC exposes its newest replaceable buffer; there is no
+# fixed presentation cadence, warm heuristic, or app-animation classifier.
+Environment=RM_DISPLAYD_LATEST_MOTION=1
+Environment=RM_DISPLAYD_MOTION_MAX_FRAME_AGE_MS=250
+# HWC already exposes only its newest pending allocation. One metadata drop is
+# enough to discard a pre-drag/in-flight frame; repeated drops only starve the
+# first visible movement on a slow producer.
+Environment=RM_DISPLAYD_MOTION_MAX_STALE_DROPS=1
+# A continuously animating surface must not postpone the exact post-scroll
+# frame forever. After this much no-touch time displayd promotes the next
+# complete buffer to the same cancellable terminal-repair path.
+Environment=RM_DISPLAYD_MOTION_MAX_TAIL_MS=1200
+Environment=RM_DISPLAYD_MOTION_TOUCH_SLOP=32
+# Touch/pen quiet deadlines and resumed-fling absorption provide the long
+# cancellation window; retain only the panel owner's internal 50-ms guard.
+Environment=RM_DISPLAYD_REPAIR_GUARD_MS=0
+# Accumulate the exact area driven through mono-fast checkpoints. Eight panel
+# equivalents earns one full-panel de-ghosting flash at the quiet tail; shorter
+# sessions retain the bounded, non-flashing settle. Zero disables this flash.
+Environment=RM_DISPLAYD_MOTION_FLASH_DEBT_PERCENT=800
+Environment=RM_DISPLAYD_MOTION_READY_FILE=/run/remarkable-android/android-ready
+Environment=RM_DISPLAYD_MOTION_READY_GRACE_MS=0
+# Color #6 receives TaskMovedToFront before the authoritative foreground
+# snapshot. Deposit that short unresolved transition without a pigment-clean
+# flash, then let the normal settled owner clean once. Setting the window to 0
+# restores the former waveform behavior, including disabling the queue guard.
+Environment=RM_DISPLAYD_GPU_TRANSITION_DEPOSIT_MS=5000
+Environment=RM_DISPLAYD_GPU_TRANSITION_COMMIT_GUARD_MS=100
+# The 36 dp collapsed bar resolves inside the first two 32-pixel differ rows.
+# Keep timer/debt-driven full refreshes pending when only that strip changed.
+Environment=RM_DISPLAYD_STATUS_BAR_HEIGHT_PX=64
+Nice=-5
+Restart=on-failure
+RestartSec=1
+# A wedged display teardown blocks the session handoff. Bound the stopgap even
+# though displayd also has a deterministic signal-driven shutdown path.
+TimeoutStopSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/remarkable-android
+ReadWritePaths=/run/remarkable-android-guest
+# The session broker arms the handoff frame here; the flag is consumed (and
+# unlinked) by whichever display daemon paints it.
+ReadWritePaths=/run/rm-session
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

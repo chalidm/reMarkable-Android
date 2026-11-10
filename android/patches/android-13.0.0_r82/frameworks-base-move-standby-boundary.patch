@@ -1,0 +1,77 @@
+diff --git a/services/core/java/com/android/server/power/Notifier.java b/services/core/java/com/android/server/power/Notifier.java
+index dad9584c..34e47a5d 100644
+--- a/services/core/java/com/android/server/power/Notifier.java
++++ b/services/core/java/com/android/server/power/Notifier.java
+@@ -31,6 +31,8 @@ import android.media.Ringtone;
+ import android.media.RingtoneManager;
+ import android.metrics.LogMaker;
+ import android.net.Uri;
++import android.net.LocalSocket;
++import android.net.LocalSocketAddress;
+ import android.os.BatteryStats;
+ import android.os.Handler;
+ import android.os.IWakeLockCallback;
+@@ -41,6 +43,7 @@ import android.os.PowerManagerInternal;
+ import android.os.Process;
+ import android.os.RemoteException;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.VibrationAttributes;
+ import android.os.VibrationEffect;
+@@ -64,6 +67,8 @@ import com.android.server.policy.WindowManagerPolicy;
+ import com.android.server.statusbar.StatusBarManagerInternal;
+ 
+ import java.io.PrintWriter;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
+ import java.util.concurrent.Executor;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ 
+@@ -406,6 +411,35 @@ public class Notifier {
+         }
+     }
+ 
++    private void prepareHostStandby(boolean interactive) {
++        // The HAL INTERACTIVE edge and SCREEN_OFF broadcast arrive after
++        // window teardown. Latch the Move's last visible image before even
++        // posting ActivityManager's sleep callbacks. This does not authorize
++        // kernel suspend: the normal completed-screen/blocker leases do that.
++        try (LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_SEQPACKET)) {
++            // bind creates LocalSocket's lazy native fd before setSoTimeout.
++            // Replies use the connected peer, not this namespace-local name.
++            socket.bind(new LocalSocketAddress("rm-standby-" + Process.myPid()
++                    + "-" + SystemClock.elapsedRealtimeNanos()));
++            socket.setSoTimeout(200);
++            socket.connect(new LocalSocketAddress("/dev/remarkable/sleep-control.sock.prepare",
++                    LocalSocketAddress.Namespace.FILESYSTEM));
++            socket.getOutputStream().write(("rm-sleep-v1 prepare "
++                    + (interactive ? "on" : "off")).getBytes(StandardCharsets.US_ASCII));
++            byte[] reply = new byte[16];
++            int count = socket.getInputStream().read(reply);
++            String expected = interactive ? "released" : "frozen";
++            if (count <= 0 || !expected.equals(
++                    new String(reply, 0, count, StandardCharsets.US_ASCII))) {
++                throw new IOException("standby latch was not acknowledged");
++            }
++            Slog.i(TAG, "Move standby base " + expected + " before window transition");
++        } catch (IOException failure) {
++            // Bounded fallback: never strand Android if the host is unavailable.
++            Slog.w(TAG, "Move standby preparation unavailable", failure);
++        }
++    }
++
+     /**
+      * Notifies that the device is changing wakefulness.
+      * This function may be called even if the previous change hasn't finished in
+@@ -414,6 +448,10 @@ public class Notifier {
+      */
+     public void onWakefulnessChangeStarted(final int wakefulness, int reason, long eventTime) {
+         final boolean interactive = PowerManagerInternal.isInteractive(wakefulness);
++        if (mInteractive != interactive
++                && "chiappa".equals(SystemProperties.get("ro.remarkable.device_family"))) {
++            prepareHostStandby(interactive);
++        }
+         if (DEBUG) {
+             Slog.d(TAG, "onWakefulnessChangeStarted: wakefulness=" + wakefulness
+                     + ", reason=" + reason + ", interactive=" + interactive);

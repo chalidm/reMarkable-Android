@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material You: ThemeOverlayController derives a palette from the wallpaper
+     and applies it through fabricated runtime overlays, which would silently
+     override the static monochrome ramps in the framework overlay. With
+     flag_monet off it returns before installing any wallpaper listener or
+     fabricated overlay, so the static palette is authoritative. -->
+<resources>
+    <bool name="flag_monet">false</bool>
+
+    <!-- SystemUI normally fades every navigation control to 60% a few
+         seconds after a nav-bar touch whenever no wallpaper is visible. On
+         e-ink that creates a second redraw, leaves grey residue, and makes
+         the controls look disabled while the E-Ink Center owns focus. Keep
+         the six-button row at full opacity on both supported tablets. -->
+    <bool name="config_navigation_bar_enable_auto_dim_no_visible_wallpaper">false</bool>
+</resources>

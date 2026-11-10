@@ -1,0 +1,243 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Device-wide behaviour only: everything that is per-app lives in E-Ink
+     Center's detail pane under "All apps". Two 504 dp columns either side of a
+     ruled 65 dp gutter, the same structure as the main screen. Six sections,
+     each with room to breathe: header, rule, one short paragraph no wider
+     than 440 dp, then its controls; the whole screen fits the panel without
+     scrolling. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@android:color/white"
+    android:paddingStart="32dp"
+    android:paddingEnd="32dp"
+    android:paddingBottom="24dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="24dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <Button
+            android:id="@+id/settings_back"
+            style="@style/EinkButton"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:minHeight="56dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="@string/back_glyph"
+            android:textSize="22sp"
+            android:contentDescription="@string/back" />
+
+        <TextView
+            style="@style/EinkTitle"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_marginStart="24dp"
+            android:text="@string/settings_header" />
+    </LinearLayout>
+
+    <TextView
+        style="@style/EinkValue"
+        android:layout_width="640dp"
+        android:layout_marginTop="10dp"
+        android:text="@string/settings_subtitle" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_marginTop="20dp"
+        android:background="@android:color/black" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="40dp"
+        android:orientation="horizontal">
+
+        <!-- COLUMN A: touch and gesture -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView style="@style/EinkSection" android:text="@string/section_finger_feedback" />
+            <View android:layout_width="match_parent" android:layout_height="2dp"
+                android:layout_marginTop="12dp" android:background="@android:color/black" />
+            <TextView style="@style/EinkValue" android:layout_width="440dp"
+                android:layout_marginTop="28dp"
+                android:text="@string/finger_feedback_explainer" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="28dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/finger_feedback_enable"
+                    android:textColor="@android:color/black"
+                    android:textSize="19sp" />
+                <com.remarkable.eink.center.SegmentedControl
+                    android:id="@+id/finger_feedback"
+                    android:layout_width="240dp"
+                    android:layout_height="56dp"
+                    android:layout_marginStart="16dp" />
+            </LinearLayout>
+
+            <TextView style="@style/EinkSection" android:layout_marginTop="88dp"
+                android:text="@string/section_gesture" />
+            <View android:layout_width="match_parent" android:layout_height="2dp"
+                android:layout_marginTop="12dp" android:background="@android:color/black" />
+            <TextView style="@style/EinkValue" android:layout_width="440dp"
+                android:layout_marginTop="28dp"
+                android:text="@string/gesture_explainer" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="28dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/gesture_enable"
+                    android:textColor="@android:color/black"
+                    android:textSize="19sp" />
+                <com.remarkable.eink.center.SegmentedControl
+                    android:id="@+id/gesture_enabled"
+                    android:layout_width="240dp"
+                    android:layout_height="56dp"
+                    android:layout_marginStart="16dp" />
+            </LinearLayout>
+
+            <TextView style="@style/EinkControlLabel" android:layout_marginTop="36dp"
+                android:text="@string/gesture_hold" />
+            <com.remarkable.eink.center.SegmentedControl
+                android:id="@+id/gesture_hold"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="10dp" />
+
+            <TextView style="@style/EinkControlLabel" android:layout_marginTop="32dp"
+                android:text="@string/gesture_slide" />
+            <com.remarkable.eink.center.SegmentedControl
+                android:id="@+id/gesture_slide"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="10dp" />
+
+            <include
+                layout="@layout/home_shortcut_settings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="88dp" />
+        </LinearLayout>
+
+        <Space android:layout_width="32dp" android:layout_height="1dp" />
+        <View
+            android:layout_width="1dp"
+            android:layout_height="match_parent"
+            android:background="#ff999999" />
+        <Space android:layout_width="32dp" android:layout_height="1dp" />
+
+        <!-- COLUMN B: light, memory, standby -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView style="@style/EinkSection" android:text="@string/section_brightness" />
+            <View android:layout_width="match_parent" android:layout_height="2dp"
+                android:layout_marginTop="12dp" android:background="@android:color/black" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/brightness"
+                    android:textColor="@android:color/black"
+                    android:textSize="19sp" />
+                <TextView
+                    android:id="@+id/brightness_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@android:color/black"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+            <com.remarkable.eink.center.EinkSlider android:id="@+id/brightness" style="@style/EinkSlider"
+                android:layout_marginTop="16dp"
+                android:max="100" />
+            <TextView style="@style/EinkCaption" android:layout_width="440dp"
+                android:layout_marginTop="8dp"
+                android:text="@string/brightness_explainer" />
+
+            <TextView style="@style/EinkSection" android:layout_marginTop="88dp"
+                android:text="@string/section_background_apps" />
+            <View android:layout_width="match_parent" android:layout_height="2dp"
+                android:layout_marginTop="12dp" android:background="@android:color/black" />
+            <TextView style="@style/EinkValue" android:layout_width="440dp"
+                android:layout_marginTop="28dp"
+                android:text="@string/background_apps_explainer" />
+            <com.remarkable.eink.center.SegmentedControl
+                android:id="@+id/background_app_limit"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="28dp" />
+            <TextView style="@style/EinkCaption" android:layout_width="440dp"
+                android:layout_marginTop="10dp"
+                android:text="@string/background_apps_caption" />
+
+            <TextView style="@style/EinkSection" android:layout_marginTop="88dp"
+                android:text="@string/standby_header" />
+            <View android:layout_width="match_parent" android:layout_height="2dp"
+                android:layout_marginTop="12dp" android:background="@android:color/black" />
+            <TextView style="@style/EinkValue" android:layout_width="440dp"
+                android:layout_marginTop="28dp"
+                android:text="@string/standby_explainer" />
+            <TextView style="@style/EinkControlLabel"
+                android:layout_marginTop="28dp"
+                android:text="@string/keep_wifi_awake_during_sleep" />
+            <com.remarkable.eink.center.SegmentedControl
+                android:id="@+id/keep_wifi_awake_during_sleep"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="10dp" />
+            <TextView style="@style/EinkCaption" android:layout_width="440dp"
+                android:layout_marginTop="10dp"
+                android:text="@string/keep_wifi_awake_during_sleep_explainer" />
+            <Button
+                android:id="@+id/open_standby"
+                style="@style/EinkButton"
+                android:layout_marginTop="28dp"
+                android:text="@string/open_standby" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="24dp"
+        android:background="#ff999999" />
+
+    <TextView
+        style="@style/EinkCaption"
+        android:layout_marginTop="12dp"
+        android:text="@string/settings_footer" />
+</LinearLayout>

@@ -1,0 +1,195 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationBackgroundView.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationBackgroundView.java
+index da8d2d52..25b0243a 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationBackgroundView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationBackgroundView.java
+@@ -19,7 +19,11 @@ package com.android.systemui.statusbar.notification.row;
+ import android.content.Context;
+ import android.content.res.ColorStateList;
+ import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
++import android.graphics.Path;
+ import android.graphics.PorterDuff;
++import android.graphics.RectF;
+ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.LayerDrawable;
+@@ -39,7 +43,16 @@ import java.util.Arrays;
+  */
+ public class NotificationBackgroundView extends View implements Dumpable {
+ 
++    // Pixels, deliberately: the rule is two physical framebuffer
++    // pixels, not two density-independent pixels (which would round to 3 px at
++    // this device's 228 dpi logical density).
++    private static final float PAPER_CARD_BORDER_WIDTH_PX = 2.0f;
++
+     private final boolean mDontModifyCorners;
++    private final Paint mPaperBorderPaint = new Paint();
++    private final Path mPaperBorderPath = new Path();
++    private final RectF mPaperBorderBounds = new RectF();
++    private final float[] mPaperBorderRadii = new float[8];
+     private Drawable mBackground;
+     private int mClipTopAmount;
+     private int mClipBottomAmount;
+@@ -59,6 +72,12 @@ public class NotificationBackgroundView extends View implements Dumpable {
+         super(context, attrs);
+         mDontModifyCorners = getResources().getBoolean(
+                 R.bool.config_clipNotificationsToOutline);
++        mPaperBorderPaint.setColor(Color.BLACK);
++        mPaperBorderPaint.setStyle(Paint.Style.STROKE);
++        mPaperBorderPaint.setStrokeWidth(PAPER_CARD_BORDER_WIDTH_PX);
++        // Anti-aliasing creates grey edge pixels. A hard black rule is more
++        // stable on the panel and is the visual contract of this port.
++        mPaperBorderPaint.setAntiAlias(false);
+     }
+ 
+     @Override
+@@ -97,6 +116,20 @@ public class NotificationBackgroundView extends View implements Dumpable {
+             }
+             drawable.setBounds(left, top, right, bottom);
+             drawable.draw(canvas);
++
++            final float inset = PAPER_CARD_BORDER_WIDTH_PX / 2.0f;
++            if (right - left > PAPER_CARD_BORDER_WIDTH_PX
++                    && bottom - top > PAPER_CARD_BORDER_WIDTH_PX) {
++                mPaperBorderBounds.set(left + inset, top + inset, right - inset, bottom - inset);
++                for (int i = 0; i < mCornerRadii.length; i++) {
++                    mPaperBorderRadii[i] = Math.max(0.0f, mCornerRadii[i] - inset);
++                }
++                mPaperBorderPath.reset();
++                mPaperBorderPath.addRoundRect(
++                        mPaperBorderBounds, mPaperBorderRadii, Path.Direction.CW);
++                mPaperBorderPaint.setAlpha(mDrawableAlpha);
++                canvas.drawPath(mPaperBorderPath, mPaperBorderPaint);
++            }
+         }
+     }
+ 
+@@ -145,12 +178,12 @@ public class NotificationBackgroundView extends View implements Dumpable {
+     }
+ 
+     public void setTint(int tintColor) {
+-        if (tintColor != 0) {
+-            mBackground.setColorFilter(tintColor, PorterDuff.Mode.SRC_ATOP);
+-        } else {
+-            mBackground.clearColorFilter();
+-        }
+-        mTintColor = tintColor;
++        // App accent colours and dynamic palettes must not leak into the
++        // notification card. The content wrapper likewise reports paper as
++        // its background, while this final draw-layer clamp covers grouped,
++        // heads-up and animated rows as well.
++        mBackground.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_ATOP);
++        mTintColor = Color.WHITE;
+         invalidate();
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapper.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapper.java
+index ff5b9cbf..7ce2379e 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapper.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapper.java
+@@ -38,7 +38,6 @@ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.graphics.ColorUtils;
+ import com.android.internal.util.ContrastColorUtil;
+ import com.android.internal.widget.CachingIconView;
+-import com.android.settingslib.Utils;
+ import com.android.systemui.statusbar.CrossFadeHelper;
+ import com.android.systemui.statusbar.TransformableView;
+ import com.android.systemui.statusbar.notification.FeedbackIcon;
+@@ -99,6 +98,7 @@ public abstract class NotificationViewWrapper implements TransformableView {
+      * @param row the row this wrapper is attached to
+      */
+     public void onContentUpdated(ExpandableNotificationRow row) {
++        applyPaperTextColors(mView);
+     }
+ 
+     /** Shows the given feedback icon, or hides the icon if null. */
+@@ -114,6 +114,26 @@ public abstract class NotificationViewWrapper implements TransformableView {
+             mBackgroundColor = backgroundColor;
+             mView.setBackground(new ColorDrawable(Color.TRANSPARENT));
+         }
++        // The row background is always paper on this port. Record the same
++        // value here so contrast calculations and custom-notification tinting
++        // agree with what NotificationBackgroundView ultimately draws.
++        mBackgroundColor = Color.WHITE;
++        applyPaperTextColors(mView);
++    }
++
++    /** Pins all notification copy, including custom RemoteViews, to pure ink. */
++    @VisibleForTesting
++    void applyPaperTextColors(View view) {
++        if (view instanceof TextView) {
++            ((TextView) view).setTextColor(Color.BLACK);
++            return;
++        }
++        if (view instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) view;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                applyPaperTextColors(group.getChildAt(i));
++            }
++        }
+     }
+ 
+     protected boolean needsInversion(int defaultBackgroundColor, View view) {
+@@ -317,17 +337,11 @@ public abstract class NotificationViewWrapper implements TransformableView {
+     }
+ 
+     public int getCustomBackgroundColor() {
+-        // Parent notifications should always use the normal background color
+-        return mRow.isSummaryWithChildren() ? 0 : mBackgroundColor;
++        return Color.WHITE;
+     }
+ 
+     protected int resolveBackgroundColor() {
+-        int customBackgroundColor = getCustomBackgroundColor();
+-        if (customBackgroundColor != 0) {
+-            return customBackgroundColor;
+-        }
+-        return Utils.getColorAttr(mView.getContext(), android.R.attr.colorBackground)
+-                .getDefaultColor();
++        return Color.WHITE;
+     }
+ 
+     public void setLegacy(boolean legacy) {
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapperTest.java b/packages/SystemUI/tests/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapperTest.java
+index 93a9e597..1890ef8a 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapperTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/statusbar/notification/row/wrapper/NotificationViewWrapperTest.java
+@@ -16,10 +16,12 @@
+ 
+ package com.android.systemui.statusbar.notification.row.wrapper;
+ 
++import static com.google.common.truth.Truth.assertThat;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.when;
+ 
+ import android.content.Context;
++import android.graphics.Color;
+ import android.testing.AndroidTestingRunner;
+ import android.testing.TestableLooper;
+ import android.testing.TestableLooper.RunWithLooper;
+@@ -69,6 +71,24 @@ public class NotificationViewWrapperTest extends SysuiTestCase {
+         mNotificationViewWrapper.childrenNeedInversion(0xcc000000, viewGroup);
+     }
+ 
++    @Test
++    public void applyPaperTextColors_recursesThroughCustomNotification() {
++        LinearLayout root = new LinearLayout(mContext);
++        LinearLayout nested = new LinearLayout(mContext);
++        TextView title = new TextView(mContext);
++        TextView body = new TextView(mContext);
++        title.setTextColor(Color.WHITE);
++        body.setTextColor(Color.RED);
++        root.addView(title);
++        nested.addView(body);
++        root.addView(nested);
++
++        mNotificationViewWrapper.applyPaperTextColors(root);
++
++        assertThat(title.getCurrentTextColor()).isEqualTo(Color.BLACK);
++        assertThat(body.getCurrentTextColor()).isEqualTo(Color.BLACK);
++    }
++
+     static class TestableNotificationViewWrapper extends NotificationViewWrapper {
+         protected TestableNotificationViewWrapper(Context ctx, View view,
+                 ExpandableNotificationRow row) {

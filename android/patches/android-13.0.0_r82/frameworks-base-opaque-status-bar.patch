@@ -1,0 +1,250 @@
+diff --git a/packages/SystemUI/res/values/colors.xml b/packages/SystemUI/res/values/colors.xml
+index 9d00a274..a10ea036 100644
+--- a/packages/SystemUI/res/values/colors.xml
++++ b/packages/SystemUI/res/values/colors.xml
+@@ -19,7 +19,15 @@
+ <resources xmlns:android="http://schemas.android.com/apk/res/android">
+     <drawable name="notification_number_text_color">#ffffffff</drawable>
+     <drawable name="system_bar_background">@color/system_bar_background_opaque</drawable>
+-    <color name="system_bar_background_opaque">#ff000000</color>
++    <!-- Paper, not black. This panel holds the system bars permanently opaque
++         so the composer can keep them on the glass between frames, which makes
++         this tone the bar's actual appearance rather than a rarely-seen state.
++         AOSP's black against this port's ink-on-paper icons is black on black.
++         Painting paper changes nothing in the common case - the bar already
++         reads white because the application behind it is white - and it fixes
++         the case that was already wrong, a dark application leaving black
++         icons on a dark bar. -->
++    <color name="system_bar_background_opaque">#ffffffff</color>
+     <color name="system_bar_background_transparent">#00000000</color>
+     <color name="qs_tile_divider">#29ffffff</color><!-- 16% white -->
+     <color name="qs_detail_button_white">#B3FFFFFF</color><!-- 70% white -->
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/LightBarController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/LightBarController.java
+index fe2a9137..e977d592 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/LightBarController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/LightBarController.java
+@@ -24,7 +24,6 @@ import static com.android.systemui.statusbar.phone.BarTransitions.MODE_TRANSPARE
+ 
+ import android.annotation.ColorInt;
+ import android.content.Context;
+-import android.graphics.Rect;
+ import android.view.InsetsFlags;
+ import android.view.ViewDebug;
+ import android.view.WindowInsetsController.Appearance;
+@@ -41,8 +40,6 @@ import com.android.systemui.settings.DisplayTracker;
+ import com.android.systemui.statusbar.policy.BatteryController;
+ 
+ import java.io.PrintWriter;
+-import java.util.ArrayList;
+-
+ import javax.inject.Inject;
+ 
+ /**
+@@ -227,34 +224,15 @@ public class LightBarController implements BatteryController.BatteryStateChangeC
+     }
+ 
+     private void updateStatus() {
+-        final int numStacks = mAppearanceRegions.length;
+-        final ArrayList<Rect> lightBarBounds = new ArrayList<>();
+-
+-        for (int i = 0; i < numStacks; i++) {
+-            final AppearanceRegion ar = mAppearanceRegions[i];
+-            if (isLight(ar.getAppearance(), mStatusBarMode, APPEARANCE_LIGHT_STATUS_BARS)) {
+-                lightBarBounds.add(ar.getBounds());
+-            }
+-        }
+-
+-        // If no one is light, all icons become white.
+-        if (lightBarBounds.isEmpty()) {
+-            mStatusBarIconController.getTransitionsController().setIconsDark(
+-                    false, animateChange());
+-        }
+-
+-        // If all stacks are light, all icons get dark.
+-        else if (lightBarBounds.size() == numStacks) {
+-            mStatusBarIconController.setIconsDarkArea(null);
+-            mStatusBarIconController.getTransitionsController().setIconsDark(true, animateChange());
+-
+-        }
+-
+-        // Not the same for every stack, magic!
+-        else {
+-            mStatusBarIconController.setIconsDarkArea(lightBarBounds);
+-            mStatusBarIconController.getTransitionsController().setIconsDark(true, animateChange());
+-        }
++        // This product's status-bar window is always an opaque paper white.
++        // App appearance flags describe the background the app would have put
++        // behind a transparent bar; following them here can therefore select
++        // white icons on our white replacement (some apps do exactly that).
++        // Keep the complete top bar dark and switch it immediately: tint
++        // animations only add intermediate panel frames on e-ink.
++        mStatusBarIconController.setIconsDarkArea(null);
++        mStatusBarIconController.getTransitionsController().setIconsDark(
++                true, false /* animate */);
+     }
+ 
+     private void updateNavigation() {
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarTransitions.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarTransitions.java
+index 15c6dcfd..5f6e72f0 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarTransitions.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarTransitions.java
+@@ -39,6 +39,13 @@ public final class PhoneStatusBarTransitions extends BarTransitions {
+      */
+     public PhoneStatusBarTransitions(PhoneStatusBarView statusBarView, View backgroundView) {
+         super(backgroundView, R.drawable.status_background);
++        // An e-ink panel gains nothing from a translucent bar, and the composer
++        // gains a great deal from an opaque one: a bar that is provably opaque
++        // and unchanged can be left on the glass instead of being recomposited
++        // with every application frame. Holding the bar opaque is the same
++        // fallback AOSP already applies to devices that cannot support
++        // translucent modes.
++        setAlwaysOpaque(true);
+         final Resources res = statusBarView.getContext().getResources();
+         mIconAlphaWhenOpaque = res.getFraction(R.dimen.status_bar_icon_drawing_alpha, 1, 1);
+         mStartSide = statusBarView.findViewById(R.id.status_bar_start_side_except_heads_up);
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowController.java b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowController.java
+index 7a4e35f1..d562ef1a 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowController.java
+@@ -217,7 +217,12 @@ public class StatusBarWindowController {
+                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                         | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
+                         | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+-                PixelFormat.TRANSLUCENT);
++                // PhoneStatusBarTransitions holds this bar permanently opaque,
++                // so the window really is painted for its whole area and can
++                // say so. That is what makes SurfaceFlinger stamp eLayerOpaque
++                // and hand the composer HWC_BLENDING_NONE, without which the
++                // bar cannot be kept on the panel between frames.
++                PixelFormat.OPAQUE);
+         lp.privateFlags |= PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
+         lp.token = new Binder();
+         lp.gravity = Gravity.TOP;
+@@ -293,12 +298,26 @@ public class StatusBarWindowController {
+         }
+     }
+ 
++    // A launch animation grows this window to the whole display, where it is no
++    // longer a painted bar and genuinely has application content to blend
++    // against. Opacity therefore follows the same condition the height does, so
++    // the window is only declared opaque while it really is.
++    private void applyFormat(State state) {
++        final int format = state.mIsLaunchAnimationRunning
++                ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE;
++        mLpChanged.format = format;
++        for (int rot = Surface.ROTATION_0; rot <= Surface.ROTATION_270; rot++) {
++            mLpChanged.paramsForRotation[rot].format = format;
++        }
++    }
++
+     private void apply(State state) {
+         if (!mIsAttached) {
+             return;
+         }
+         applyForceStatusBarVisibleFlag(state);
+         applyHeight(state);
++        applyFormat(state);
+         if (mLp != null && mLp.copyFrom(mLpChanged) != 0) {
+             mWindowManager.updateViewLayout(mStatusBarWindowView, mLp);
+         }
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/LightBarControllerTest.java b/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/LightBarControllerTest.java
+index 529519a6..9c42166d 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/LightBarControllerTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/statusbar/phone/LightBarControllerTest.java
+@@ -20,9 +20,6 @@ import static android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+ 
+ import static com.android.systemui.statusbar.phone.BarTransitions.MODE_TRANSPARENT;
+ 
+-import static junit.framework.Assert.assertTrue;
+-
+-import static org.mockito.ArgumentMatchers.anyBoolean;
+ import static org.mockito.ArgumentMatchers.eq;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.verify;
+@@ -44,9 +41,6 @@ import com.android.systemui.statusbar.policy.BatteryController;
+ import org.junit.Before;
+ import org.junit.Test;
+ import org.junit.runner.RunWith;
+-import org.mockito.ArgumentCaptor;
+-
+-import java.util.ArrayList;
+ 
+ @SmallTest
+ @RunWith(AndroidTestingRunner.class)
+@@ -84,7 +78,7 @@ public class LightBarControllerTest extends SysuiTestCase {
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+         verify(mStatusBarIconController).setIconsDarkArea(eq(null));
+-        verify(mLightBarTransitionsController).setIconsDark(eq(true), anyBoolean());
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ 
+     @Test
+@@ -98,10 +92,8 @@ public class LightBarControllerTest extends SysuiTestCase {
+         mLightBarController.onStatusBarAppearanceChanged(
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+-        ArgumentCaptor<ArrayList<Rect>> captor = ArgumentCaptor.forClass(ArrayList.class);
+-        verify(mStatusBarIconController).setIconsDarkArea(captor.capture());
+-        assertTrue(captor.getValue().contains(firstBounds));
+-        verify(mLightBarTransitionsController).setIconsDark(eq(true), anyBoolean());
++        verify(mStatusBarIconController).setIconsDarkArea(eq(null));
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ 
+     @Test
+@@ -115,10 +107,8 @@ public class LightBarControllerTest extends SysuiTestCase {
+         mLightBarController.onStatusBarAppearanceChanged(
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+-        ArgumentCaptor<ArrayList<Rect>> captor = ArgumentCaptor.forClass(ArrayList.class);
+-        verify(mStatusBarIconController).setIconsDarkArea(captor.capture());
+-        assertTrue(captor.getValue().contains(secondBounds));
+-        verify(mLightBarTransitionsController).setIconsDark(eq(true), anyBoolean());
++        verify(mStatusBarIconController).setIconsDarkArea(eq(null));
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ 
+     @Test
+@@ -134,11 +124,8 @@ public class LightBarControllerTest extends SysuiTestCase {
+         mLightBarController.onStatusBarAppearanceChanged(
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+-        ArgumentCaptor<ArrayList<Rect>> captor = ArgumentCaptor.forClass(ArrayList.class);
+-        verify(mStatusBarIconController).setIconsDarkArea(captor.capture());
+-        assertTrue(captor.getValue().contains(firstBounds));
+-        assertTrue(captor.getValue().contains(thirdBounds));
+-        verify(mLightBarTransitionsController).setIconsDark(eq(true), anyBoolean());
++        verify(mStatusBarIconController).setIconsDarkArea(eq(null));
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ 
+     @Test
+@@ -152,7 +139,8 @@ public class LightBarControllerTest extends SysuiTestCase {
+         mLightBarController.onStatusBarAppearanceChanged(
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+-        verify(mLightBarTransitionsController).setIconsDark(eq(false), anyBoolean());
++        verify(mStatusBarIconController).setIconsDarkArea(eq(null));
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ 
+     @Test
+@@ -164,7 +152,7 @@ public class LightBarControllerTest extends SysuiTestCase {
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+         verify(mStatusBarIconController).setIconsDarkArea(eq(null));
+-        verify(mLightBarTransitionsController).setIconsDark(eq(true), anyBoolean());
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ 
+     @Test
+@@ -175,6 +163,7 @@ public class LightBarControllerTest extends SysuiTestCase {
+         mLightBarController.onStatusBarAppearanceChanged(
+                 appearanceRegions, true /* sbModeChanged */, MODE_TRANSPARENT,
+                 false /* navbarColorManagedByIme */);
+-        verify(mLightBarTransitionsController).setIconsDark(eq(false), anyBoolean());
++        verify(mStatusBarIconController).setIconsDarkArea(eq(null));
++        verify(mLightBarTransitionsController).setIconsDark(eq(true), eq(false));
+     }
+ }

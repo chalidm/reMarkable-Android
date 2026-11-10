@@ -1,0 +1,106 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBar.java b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBar.java
+index 941770cf..3baa082e 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBar.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBar.java
+@@ -1687 +1687,5 @@ public class NavigationBar extends ViewController<NavigationBarView> implements
+-                PixelFormat.TRANSLUCENT);
++                // NavigationBarTransitions paints every pixel paper white.
++                // Declare that contract to SurfaceFlinger too, so an app's
++                // transparent or gray navigation colour cannot be blended
++                // through the SystemUI surface.
++                PixelFormat.OPAQUE);
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarTransitions.java b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarTransitions.java
+index 1d73bc20..0568a400 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarTransitions.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarTransitions.java
+@@ -25,0 +26 @@ import android.view.View;
++import android.view.ViewGroup;
+@@ -29,0 +31 @@ import com.android.systemui.navigationbar.buttons.ButtonDispatcher;
++import com.android.systemui.navigationbar.buttons.KeyButtonView;
+@@ -97,0 +100,9 @@ public final class NavigationBarTransitions extends BarTransitions implements
++
++        // Application navigation-bar colours and transparency are designed
++        // for continuously refreshed displays. On e-ink, their translucent
++        // scrims become persistent grey bands and make antialiased icons look
++        // disabled. This product owns an opaque paper-white navigation
++        // surface, so establish that invariant before the first frame and
++        // retain it across every app appearance request.
++        setAlwaysOpaque(true);
++        transitionTo(MODE_OPAQUE, false /* animate */);
+@@ -159 +170,7 @@ public final class NavigationBarTransitions extends BarTransitions implements
+-    private void applyLightsOut(boolean lightsOut, boolean animate, boolean force) {
++    private void applyLightsOut(boolean requestedLightsOut, boolean animate, boolean force) {
++        // Low-profile navigation dims the complete button row to 60-70%.
++        // Those intermediate grays are neither useful nor stable on e-ink;
++        // navbar controls remain fully opaque even if an app asks for them to
++        // fade. Keeping this decision here also covers explicit low-profile
++        // requests, not only SystemUI's wallpaper auto-dim feature.
++        final boolean lightsOut = false;
+@@ -188 +205,5 @@ public final class NavigationBarTransitions extends BarTransitions implements
+-    public void applyDarkIntensity(float darkIntensity) {
++    public void applyDarkIntensity(float requestedDarkIntensity) {
++        // mBarBackground is always paper white, so the only valid foreground
++        // is full black. Do not expose the transition controller's fractional
++        // tint to either stock keys or externally loaded e-ink controls.
++        final float darkIntensity = 1f;
+@@ -192,0 +214,6 @@ public final class NavigationBarTransitions extends BarTransitions implements
++        // Buttons inflated for external e-ink actions deliberately have no
++        // SystemUI resource ID, so they are not members of a ButtonDispatcher.
++        // Still give them exactly the same light/dark appearance as stock
++        // navigation keys. Calling this before their icon finishes loading is
++        // intentional: KeyButtonView retains the intensity for loadAsync().
++        applyDarkIntensityToUnregisteredKeys(mView, darkIntensity);
+@@ -202,0 +230,12 @@ public final class NavigationBarTransitions extends BarTransitions implements
++    private static void applyDarkIntensityToUnregisteredKeys(View view, float darkIntensity) {
++        if (view instanceof KeyButtonView && view.getId() == View.NO_ID) {
++            ((KeyButtonView) view).setDarkIntensity(darkIntensity);
++        }
++        if (view instanceof ViewGroup) {
++            final ViewGroup group = (ViewGroup) view;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                applyDarkIntensityToUnregisteredKeys(group.getChildAt(i), darkIntensity);
++            }
++        }
++    }
++
+@@ -222 +261 @@ public final class NavigationBarTransitions extends BarTransitions implements
+-        return mLightTransitionsController.getCurrentDarkIntensity();
++        return 1f;
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/buttons/KeyButtonView.java b/packages/SystemUI/src/com/android/systemui/navigationbar/buttons/KeyButtonView.java
+index 83c2a5de..031c5637 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/buttons/KeyButtonView.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/buttons/KeyButtonView.java
+@@ -23,0 +24 @@ import static android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
++import android.animation.ArgbEvaluator;
+@@ -25,0 +27 @@ import android.content.Context;
++import android.content.res.ColorStateList;
+@@ -351,0 +354,14 @@ public class KeyButtonView extends ImageView implements ButtonInterface {
++        // Custom navigation keys may load an icon from another package. Such
++        // icons are ordinary VectorDrawable/StateListDrawable instances, not
++        // SystemUI's private KeyButtonDrawable. Keep the ImageView semantics
++        // (including activated-state selectors) instead of crashing SystemUI
++        // on the unchecked cast below.
++        if (!(drawable instanceof KeyButtonDrawable)) {
++            // custom_key.xml supplies a white ImageView tint. Setting only the
++            // Drawable tint is not sufficient because ImageView reapplies its
++            // own tint afterwards. Replace the ImageView tint itself.
++            setImageTintList(ColorStateList.valueOf(genericIconTint(mDarkIntensity)));
++            mHasOvalBg = false;
++            mRipple.setType(KeyButtonRipple.Type.ROUNDED_RECT);
++            return;
++        }
+@@ -451 +467,5 @@ public class KeyButtonView extends ImageView implements ButtonInterface {
+-            ((KeyButtonDrawable) drawable).setDarkIntensity(darkIntensity);
++            if (drawable instanceof KeyButtonDrawable) {
++                ((KeyButtonDrawable) drawable).setDarkIntensity(darkIntensity);
++            } else {
++                setImageTintList(ColorStateList.valueOf(genericIconTint(darkIntensity)));
++            }
+@@ -458,0 +479,7 @@ public class KeyButtonView extends ImageView implements ButtonInterface {
++    private int genericIconTint(float darkIntensity) {
++        return (int) ArgbEvaluator.getInstance().evaluate(
++                darkIntensity,
++                mContext.getColor(R.color.light_mode_icon_color_single_tone),
++                mContext.getColor(R.color.dark_mode_icon_color_single_tone));
++    }
++

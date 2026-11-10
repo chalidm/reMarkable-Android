@@ -1,0 +1,25 @@
+// USB gadget HAL that forwards function switching to the host broker
+// (docs/USB.md). The host owns the real configfs gadget: this service never
+// touches /config, it only asks rm-android-usbd over the control socket.
+cc_binary {
+    name: "android.hardware.usb.gadget@1.0-service.ferrari",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.usb.gadget-service.ferrari.rc"],
+    vintf_fragments: ["android.hardware.usb.gadget-service.ferrari.xml"],
+    srcs: [
+        "service.cpp",
+        "UsbGadget.cpp",
+    ],
+    shared_libs: [
+        "libbase",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+        "android.hardware.usb.gadget@1.0",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

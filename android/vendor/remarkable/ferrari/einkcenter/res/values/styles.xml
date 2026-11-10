@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Two colours and one hairline. Ink #000000, paper #ffffff and a
+         #999999 rule that is only ever a 1 dp line: a mono waveform collapses
+         mid-tones, so nothing carries meaning through tone - state is drawn
+         with border weight (1 dp inert, 2 dp pressable, 3 dp chosen, 4 dp
+         active tab) and with fills that are either solid ink or nothing. -->
+    <style name="Theme.EinkCenter" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:colorBackground">@android:color/white</item>
+        <item name="android:statusBarColor">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@android:color/white</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
+    <!-- Type ramp. Sizes come from the launcher and the existing rows; the
+         light 34 sp title replaces the 26 sp bold all-caps header. -->
+    <style name="EinkTitle">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">34sp</item>
+        <item name="android:fontFamily">sans-serif-light</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:singleLine">true</item>
+    </style>
+
+    <!-- Section heading; the one place capitals earn their keep. -->
+    <style name="EinkSection">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.08</item>
+        <item name="android:textAllCaps">true</item>
+    </style>
+
+    <!-- Body copy and live values. Prose is kept under ~640 dp by its own
+         layout width; this style does not wrap it. -->
+    <style name="EinkValue">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:lineSpacingExtra">3sp</item>
+    </style>
+
+    <!-- The title above one control. -->
+    <style name="EinkControlLabel">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+
+    <!-- Caption and detail line. -->
+    <style name="EinkCaption">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:lineSpacingExtra">2sp</item>
+    </style>
+
+    <!-- Scope tag: solid ink when the row has its own settings, a hairline
+         box when it follows the default. Replaces the old "*" suffix. -->
+    <style name="EinkTag">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">36dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:background">@drawable/scope_tag</item>
+        <item name="android:textColor">@color/on_activated</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.06</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:singleLine">true</item>
+    </style>
+
+    <!-- Bordered black-on-white button, sized for a finger rather than a
+         stylus. Disabled thins the border to a hairline instead of greying
+         the label - alpha dithers into mud on the panel. -->
+    <style name="EinkButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">64dp</item>
+        <item name="android:minHeight">64dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:background">@drawable/eink_button</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.04</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+
+    <!-- The one filled button on a surface: the confirming action. -->
+    <style name="EinkButton.Primary">
+        <item name="android:background">@drawable/eink_button_primary</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:paddingStart">34dp</item>
+        <item name="android:paddingEnd">34dp</item>
+    </style>
+
+    <!-- The stepped level bar (EinkSlider) kept only for values that are
+         genuinely continuous. It draws itself; the platform track and thumb
+         are switched off here so nothing else ever paints. -->
+    <style name="EinkSlider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:maxHeight">56dp</item>
+        <item name="android:progressDrawable">@android:color/transparent</item>
+        <item name="android:thumb">@null</item>
+        <item name="android:splitTrack">false</item>
+        <item name="android:background">@null</item>
+        <item name="android:padding">0dp</item>
+    </style>
+
+    <!-- Flat tab: a 4 dp ink underline when active, a hairline otherwise. -->
+    <style name="EinkTab">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">52dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:background">@drawable/quick_mode_tab</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:padding">0dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@android:color/black</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+
+    <!-- A non-zero style resource is intentional. LayoutParams.windowAnimations
+         == 0 means "use whatever the window/theme supplies", not an
+         authoritative animation-free policy. Giving WindowManager a real
+         style whose four window transitions are empty keeps the quick-mode
+         sheet on a single, final-position frame. -->
+    <style name="Animation_EinkNone">
+        <item name="android:windowEnterAnimation">@null</item>
+        <item name="android:windowExitAnimation">@null</item>
+        <item name="android:windowShowAnimation">@null</item>
+        <item name="android:windowHideAnimation">@null</item>
+    </style>
+
+    <!-- The picker floats over the running app rather than replacing it, so
+         the effect of a choice is visible while making it. -->
+    <style name="Theme.EinkQuickMode" parent="@android:style/Theme.DeviceDefault.Light.Dialog">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <!-- This window, rather than the app underneath it, becomes the
+             navigation-bar colour authority while the sheet is visible.
+             Keep the panel-white bar and dark controls used by the rest of
+             Android; the platform Dialog default is a black bar, while the
+             inherited dark-icon appearance makes every key disappear. -->
+        <item name="android:navigationBarColor">@android:color/white</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowAnimationStyle">@style/Animation_EinkNone</item>
+        <item name="android:windowElevation">0dp</item>
+    </style>
+</resources>

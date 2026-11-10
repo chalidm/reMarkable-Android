@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@android:color/white"
+    android:paddingStart="32dp"
+    android:paddingEnd="32dp">
+
+    <TextView
+        style="@style/EinkTitle"
+        android:layout_marginTop="24dp"
+        android:text="@string/standby_header" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_marginTop="20dp"
+        android:background="@android:color/black" />
+
+    <TextView
+        style="@style/EinkValue"
+        android:layout_width="640dp"
+        android:layout_marginTop="20dp"
+        android:text="@string/standby_explainer" />
+
+    <TextView
+        android:id="@+id/standby_status"
+        style="@style/EinkControlLabel"
+        android:layout_width="640dp"
+        android:layout_marginTop="20dp"
+        android:text="@string/standby_loading" />
+
+    <ImageView
+        android:id="@+id/standby_thumbnail"
+        android:layout_width="270dp"
+        android:layout_height="360dp"
+        android:layout_marginTop="20dp"
+        android:background="@drawable/standby_thumbnail_frame"
+        android:contentDescription="@string/standby_thumbnail_description"
+        android:padding="8dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_standby_screen" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/standby_choose"
+            style="@style/EinkButton"
+            android:text="@string/standby_choose" />
+
+        <Button
+            android:id="@+id/standby_clear"
+            style="@style/EinkButton"
+            android:layout_marginStart="16dp"
+            android:text="@string/standby_clear" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,35 @@
+diff --git a/bpf/bpf.go b/bpf/bpf.go
+index 14b2d84..1b5b0bb 100644
+--- a/bpf/bpf.go
++++ b/bpf/bpf.go
+@@ -129,6 +129,9 @@ func (bpf *bpf) GenerateAndroidBuildActions(ctx android.ModuleContext) {
+ 		// Make paths in deps files relative
+ 		"-no-canonical-prefixes",
+ 
++		// BTF source locations must not expose the builder's checkout path.
++		"-fdebug-compilation-dir=.",
++
+ 		"-O2",
+ 		"-isystem bionic/libc/include",
+ 		"-isystem bionic/libc/kernel/uapi",
+diff --git a/bpf/bpf_test.go b/bpf/bpf_test.go
+index 51fbc15..a015011 100644
+--- a/bpf/bpf_test.go
++++ b/bpf/bpf_test.go
+@@ -58,3 +58,16 @@ func TestBpfDataDependency(t *testing.T) {
+ 	// value is not available for testing from this package.
+ 	// TODO(jungjw): Add a check for data or move this test to the cc package.
+ }
++
++func TestBpfCompilationDirectoryIsRelative(t *testing.T) {
++	bp := `
++		bpf {
++			name: "bpf.o",
++			srcs: ["bpf.c"],
++			btf: true,
++		}
++	`
++	result := prepareForBpfTest.RunTestWithBp(t, bp)
++	compile := result.ModuleForTests("bpf.o", "android_common").Rule("ccRule")
++	android.AssertStringDoesContain(t, "BPF diagnostic path privacy", compile.Args["cFlags"], "-fdebug-compilation-dir=.")
++}

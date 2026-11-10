@@ -1,0 +1,321 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Chalid Raqami
+# Hands the Wi-Fi radio to the Android container and takes it back.
+#
+# The phy (mwiphy0, NXP SDIO) supports set_wiphy_netns, so the whole radio -
+# driver and firmware state included - moves into the container's network
+# namespace; Android's wificond and wpa_supplicant then own it natively. The
+# driver module stays host-side, so firmware loading is unaffected.
+#
+# This is driven by rm-android-wifi-handoff.service, NOT inline in the
+# container unit, so the move can take its time and be retried without ever
+# blocking or breaking the container. `start` is idempotent: it does nothing if
+# the radio is already inside the container, and it keeps trying to move it for
+# a generous window because the move can lose a race - a cold or warm switch, or
+# any container restart, tears down the previous netns only slowly, so the
+# kernel may not have returned the phy to the host yet. The container only
+# Wants= this unit, and every path exits 0, so Wi-Fi can never fail the
+# container. Re-running it on every switch and restart (the service is
+# Requires=/Wants=-coupled to the container, and sessiond kicks it on a warm
+# thaw) is what keeps the radio from being stranded on the host.
+PHY=mwiphy0
+CONTAINER=rm-android
+sys_ieee80211="${RM_WIFI_SYS_IEEE80211:-/sys/class/ieee80211}"
+sys_net="${RM_WIFI_SYS_NET:-/sys/class/net}"
+sys_module="${RM_WIFI_SYS_MODULE:-/sys/module}"
+attempts_max="${RM_WIFI_ATTEMPTS:-40}"
+owner_file="${RM_WIFI_OWNER_FILE:-/run/remarkable-android/wifi-owner}"
+generation_file="${RM_WIFI_GENERATION_FILE:-/run/remarkable-android/wifi-generation}"
+split_recovery_file="${RM_WIFI_SPLIT_RECOVERY_FILE:-/run/remarkable-android/wifi-split-recovery}"
+modprobe_command="${RM_WIFI_MODPROBE:-/sbin/modprobe}"
+runc_command="${RM_WIFI_RUNC:-runc}"
+iw_command="${RM_WIFI_IW:-iw}"
+sleep_command="${RM_WIFI_SLEEP:-sleep}"
+
+# sleepd uses this explicit state instead of inferring ownership from a PHY
+# disappearing from the host namespace.  Missing/unknown/transition all fail
+# closed there; only an exact `guest` permits NetworkManager to remain asleep
+# through a background RTC wake.
+publish_owner() {
+    owner="$1"
+    temporary="${owner_file}.tmp.$$"
+    if printf '%s\n' "$owner" > "$temporary" 2>/dev/null; then
+        mv -f "$temporary" "$owner_file" 2>/dev/null || rm -f "$temporary"
+    else
+        rm -f "$temporary" 2>/dev/null || :
+    fi
+}
+
+phy_on_host() { [ -e "$sys_ieee80211/$PHY" ]; }
+
+# A wiphy is not movable yet merely because its class device exists. The NXP
+# driver registers the wiphy before register_netdev(wlan0); cfg80211 moves only
+# interfaces already attached to the wiphy at the instant of the move.
+host_wlan_attached() {
+    [ -L "$sys_net/wlan0/phy80211" ] || return 1
+    linked_phy="$(readlink -f "$sys_net/wlan0/phy80211" 2>/dev/null || true)"
+    [ "${linked_phy##*/}" = "$PHY" ]
+}
+
+host_phy_ready() {
+    phy_on_host && host_wlan_attached
+}
+
+# The mwlan driver stays resident on the host regardless of which namespace
+# owns the phy, so a loaded module proves a radio exists even while it is in
+# transit between namespaces (briefly invisible in both during teardown).
+radio_present() {
+    phy_on_host && return 0
+    [ -d "$sys_module/iw61x_mlan" ] && return 0
+    [ -d "$sys_module/iw61x_sdw61x" ] && return 0
+    [ -d "$sys_module/mlan" ] && return 0
+    return 1
+}
+
+wlan_in_container() {
+    "$runc_command" exec "$CONTAINER" /system/bin/ls /sys/class/net 2>/dev/null |
+        grep -qx wlan0
+}
+
+phy_in_container() {
+    "$runc_command" exec "$CONTAINER" /system/bin/ls /sys/class/ieee80211 2>/dev/null |
+        grep -qx "$PHY"
+}
+
+guest_radio_ready() {
+    phy_in_container && wlan_in_container
+}
+
+host_phy_generation() {
+    [ -r "$sys_ieee80211/$PHY/index" ] || return 1
+    cat "$sys_ieee80211/$PHY/index" 2>/dev/null
+}
+
+guest_phy_generation() {
+    guest_index="$("$runc_command" exec "$CONTAINER" /system/bin/cat \
+        "/sys/class/ieee80211/$PHY/index" 2>/dev/null)" || return 1
+    [ -n "$guest_index" ] || return 1
+    printf '%s\n' "$guest_index"
+}
+
+publish_generation() {
+    generation="$1"
+    temporary="${generation_file}.tmp.$$"
+    if printf '%s\n' "$generation" > "$temporary" 2>/dev/null; then
+        mv -f "$temporary" "$generation_file" 2>/dev/null || rm -f "$temporary"
+    else
+        rm -f "$temporary" 2>/dev/null || :
+    fi
+}
+
+refresh_android_wifi_if_needed() {
+    generation="$1"
+    force_refresh="${2:-0}"
+    previous_generation="$(cat "$generation_file" 2>/dev/null || true)"
+    publish_generation "$generation"
+
+    if [ "$force_refresh" -ne 1 ]; then
+        [ -n "$previous_generation" ] || return 0
+        [ "$previous_generation" != "$generation" ] || return 0
+    fi
+
+    # wificond caches the nl80211 wiphy identity. A combo-chip recovery
+    # destroys and re-registers that object, so restart wificond only when the
+    # generation changed (or after repairing an already-split radio). If Wi-Fi
+    # was enabled, make WifiController rebuild its client interface as well.
+    wifi_on="$("$runc_command" exec "$CONTAINER" /system/bin/settings get global wifi_on \
+        2>/dev/null | tail -n 1 | tr -d '\r')"
+    if [ "$force_refresh" -eq 1 ]; then
+        echo "wifi-handoff: radio entered Android ($previous_generation -> $generation); refreshing Wi-Fi ownership"
+    else
+        echo "wifi-handoff: radio generation changed ($previous_generation -> $generation); refreshing Wi-Fi ownership"
+    fi
+    # If Android came up before the PHY arrived, WifiController has already
+    # attempted (and failed) to create wlan0. Tear that state down before
+    # restarting wificond; merely moving the netdev into the namespace does not
+    # make the failed ClientModeManager retry, even when the wiphy generation
+    # itself did not change across a container restart.
+    if [ "$wifi_on" = 1 ]; then
+        "$runc_command" exec "$CONTAINER" /system/bin/svc wifi disable >/dev/null 2>&1 || :
+        "$sleep_command" 0.2
+    fi
+    "$runc_command" exec "$CONTAINER" /system/bin/stop wificond >/dev/null 2>&1 || :
+    "$runc_command" exec "$CONTAINER" /system/bin/start wificond >/dev/null 2>&1 || :
+    "$sleep_command" 0.2
+    if [ "$wifi_on" = 1 ]; then
+        "$runc_command" exec "$CONTAINER" /system/bin/svc wifi enable >/dev/null 2>&1 || :
+    fi
+}
+
+complete_guest_handoff() {
+    generation="$1"
+    force_refresh="${2:-0}"
+    "$runc_command" exec "$CONTAINER" /system/bin/ip link set wlan0 up 2>/dev/null || :
+    refresh_android_wifi_if_needed "$generation" "$force_refresh"
+    rm -f "$split_recovery_file" 2>/dev/null || :
+    publish_owner guest
+}
+
+repair_split_radio() {
+    echo "wifi-handoff: $PHY is in Android without wlan0; repairing split namespace" >&2
+
+    # Some cfg80211 drivers can create the missing station interface in the
+    # wiphy's current namespace. The NXP driver commonly refuses this, but the
+    # attempt is cheap and avoids a radio reset when supported.
+    if "$runc_command" exec "$CONTAINER" /system/bin/iw phy "$PHY" \
+            interface add wlan0 type managed >/dev/null 2>&1; then
+        repair_wait=0
+        while [ "$repair_wait" -lt 10 ]; do
+            if guest_radio_ready; then
+                repair_generation="$(guest_phy_generation 2>/dev/null || printf split)"
+                complete_guest_handoff "$repair_generation" 1
+                echo "wifi-handoff: repaired split radio inside Android"
+                return 0
+            fi
+            repair_wait=$((repair_wait + 1))
+            "$sleep_command" 0.1
+        done
+    fi
+
+    # A failed interface add leaves no namespace capable of completing the
+    # existing probe. Reload the WLAN interface module once; this unregisters
+    # the stranded host netdev and guest wiphy, then recreates both together in
+    # the host so the normal guarded move can retry.
+    if [ -e "$split_recovery_file" ]; then
+        echo "wifi-handoff: split-radio reload already attempted; waiting for a clean radio return" >&2
+        return 1
+    fi
+    # This marker spans systemd retries. Without it, a persistent split would
+    # power-cycle the shared Wi-Fi/Bluetooth device once per retry forever.
+    # A completed handoff clears it; a later clean combo-radio recovery also
+    # recreates a host pair which follows the normal move path and clears it.
+    printf '%s\n' attempted > "$split_recovery_file" 2>/dev/null || :
+    echo "wifi-handoff: split radio rejected interface creation; reloading WLAN driver once" >&2
+    "$modprobe_command" -r iw61x_sdw61x >/dev/null 2>&1 || return 1
+    "$modprobe_command" iw61x_sdw61x >/dev/null 2>&1 || return 1
+    return 1
+}
+
+quiesce_host_network_manager() {
+    # On a cold Android boot NetworkManager can still own wlan0 even though
+    # warm session plans normally stop it first. Moving a managed PHY out from
+    # underneath that activation leaves NetworkManager's kernel suspend lock
+    # held forever. Relinquish just wlan0 synchronously; do not stop the daemon,
+    # because its USB/RNDIS connection is the recovery and SSH lifeline.
+    phy_on_host || return 0
+    command -v nmcli >/dev/null 2>&1 || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    systemctl is-active --quiet NetworkManager.service 2>/dev/null || return 0
+    if ! nmcli device set wlan0 managed no 2>/dev/null; then
+        echo "wifi-handoff: NetworkManager did not release wlan0; continuing best-effort" >&2
+    fi
+}
+
+case "${1:-}" in
+start)
+    publish_owner transition
+    command -v "$iw_command" >/dev/null 2>&1 || exit 0
+    # Idempotent: if the radio is already inside the container there is nothing
+    # to do and nothing to retry.
+    if guest_radio_ready; then
+        generation="$(guest_phy_generation 2>/dev/null || printf unknown)"
+        [ -r "$generation_file" ] || publish_generation "$generation"
+        publish_owner guest
+        echo "wifi-handoff: $PHY already in container netns"
+        exit 0
+    fi
+    # The move can race the previous container's netns tearing down and the
+    # kernel returning the phy, so readiness, pid lookup and move retry
+    # together. Never move a bare wiphy: wait until wlan0's phy80211 symlink
+    # proves the NXP probe reached register_netdev().
+    attempt=0
+    split_recovery_attempted=0
+    while [ "$attempt" -lt "$attempts_max" ]; do
+        if guest_radio_ready; then
+            generation="$(guest_phy_generation 2>/dev/null || printf unknown)"
+            complete_guest_handoff "$generation" 1
+            echo "wifi-handoff: $PHY and wlan0 completed a delayed namespace move"
+            exit 0
+        fi
+
+        if phy_in_container && ! wlan_in_container; then
+            if [ "$split_recovery_attempted" -eq 0 ]; then
+                split_recovery_attempted=1
+                if repair_split_radio; then
+                    exit 0
+                fi
+            fi
+            attempt=$((attempt + 1))
+            "$sleep_command" 1
+            continue
+        fi
+
+        if ! host_phy_ready; then
+            attempt=$((attempt + 1))
+            "$sleep_command" 1
+            continue
+        fi
+
+        generation="$(host_phy_generation 2>/dev/null || printf unknown)"
+        quiesce_host_network_manager
+        rfkill unblock wifi 2>/dev/null || :
+        ip link set wlan0 down 2>/dev/null || :
+        pid="$("$runc_command" state "$CONTAINER" 2>/dev/null |
+            sed -n 's/.*"pid": \([0-9]*\).*/\1/p')"
+        if [ -n "$pid" ] && "$iw_command" phy "$PHY" set netns "$pid" 2>/dev/null; then
+            move_wait=0
+            while [ "$move_wait" -lt 10 ]; do
+                if guest_radio_ready; then
+                    # The Android framework may already have latched a failed
+                    # no-interface startup. Every real host->guest ownership
+                    # transition therefore refreshes wificond and, when Wi-Fi
+                    # was enabled, rebuilds ClientModeManager even if this is
+                    # the same returned wiphy generation.
+                    complete_guest_handoff "$generation" 1
+                    echo "wifi-handoff: $PHY and wlan0 moved into container netns (pid $pid)"
+                    exit 0
+                fi
+                move_wait=$((move_wait + 1))
+                "$sleep_command" 0.1
+            done
+        fi
+        attempt=$((attempt + 1))
+        "$sleep_command" 1
+    done
+    # The move did not complete within the inline window. Leave a diagnostic;
+    # a radio which still exists returns EX_TEMPFAIL so systemd keeps trying,
+    # while genuinely absent hardware remains a quiet optional-feature success.
+    if guest_radio_ready; then
+        generation="$(guest_phy_generation 2>/dev/null || printf unknown)"
+        complete_guest_handoff "$generation" 1
+        exit 0
+    fi
+    publish_owner unknown
+    if radio_present; then
+        echo "wifi-handoff: $PHY not in the container yet after ${attempts_max}s" >&2
+        # The container only Wants= this unit, so a transient failure cannot
+        # fail Android. Exit EX_TEMPFAIL so systemd retries after the previous
+        # network namespace returns the radio instead of leaving owner=unknown
+        # until the next manual container/session restart.
+        exit 75
+    else
+        echo "wifi-handoff: no Wi-Fi radio present, nothing to hand over" >&2
+    fi
+    exit 0
+    ;;
+stop)
+    publish_owner transition
+    # Nothing to do: namespace teardown returns the phy. Bring the host-side
+    # interface down so a later slot handback starts from a known state.
+    ip link set wlan0 down 2>/dev/null || :
+    if phy_on_host; then
+        publish_owner host
+    fi
+    exit 0
+    ;;
+*)
+    echo "usage: wifi-handoff start|stop" >&2
+    exit 0
+    ;;
+esac

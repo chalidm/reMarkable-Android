@@ -1,0 +1,28 @@
+[Unit]
+Description=Unmodified stock passcode screen for Android cold boot
+# The real Xochitl --system early-boot path, without XOVI injection or the
+# regular xochitl.service's deliberate Android/session display conflict.
+DefaultDependencies=no
+After=data.mount dbus.socket dev-dri-card0.device tee-supplicant.service
+Requires=dbus.socket dev-dri-card0.device
+Wants=tee-supplicant.service
+PartOf=rm-android-home-unlock.service
+ConditionPathExists=/run/rm-android-unlock/requested
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/xochitl --system
+Environment=MALLOC_ARENA_MAX=8
+# No preload, third-party extension or custom password handler is involved.
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH
+Restart=no
+WatchdogSec=60
+NotifyAccess=all
+KillMode=control-group
+TimeoutStopSec=10
+# Our coordinator records only fixed state names. Do not add stock UI output
+# (potentially containing owner data) to Android diagnostics during unlock.
+StandardOutput=null
+StandardError=null

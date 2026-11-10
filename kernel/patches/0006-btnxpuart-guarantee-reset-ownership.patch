@@ -1,0 +1,28 @@
+diff --git a/drivers/bluetooth/btnxpuart.c b/drivers/bluetooth/btnxpuart.c
+--- a/drivers/bluetooth/btnxpuart.c
++++ b/drivers/bluetooth/btnxpuart.c
+@@ -1865,7 +1865,12 @@ static int nxp_serdev_probe(struct serdev_device *serdev)
+ 
+ 	crc8_populate_msb(crc8_table, POLYNOMIAL8);
+ 
+-	nxpdev->pdn = devm_reset_control_get_optional_shared(&serdev->dev, NULL);
++	/*
++	 * This driver asserts reset during removal and therefore needs the
++	 * exclusive control whose API actually guarantees that assertion.
++	 */
++	nxpdev->pdn = devm_reset_control_get_optional_exclusive(&serdev->dev,
++							NULL);
+ 	if (IS_ERR(nxpdev->pdn))
+ 		return PTR_ERR(nxpdev->pdn);
+ 
+@@ -1882,7 +1887,9 @@ static int nxp_serdev_probe(struct serdev_device *serdev)
+ 		return -ENOMEM;
+ 	}
+ 
+-	reset_control_deassert(nxpdev->pdn);
++	err = reset_control_deassert(nxpdev->pdn);
++	if (err)
++		goto probe_fail;
+ 
+ 	nxpdev->hdev = hdev;
+ 

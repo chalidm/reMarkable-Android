@@ -1,0 +1,82 @@
+# Where the corresponding source lives for each copyleft component in the
+# redistributed reDroid base (SOURCE.md).
+#
+#   <component><TAB><comma-separated AOSP project paths>
+#
+# A project path is fetched at the exact revision the platform manifest pins,
+# by scripts/archive-copyleft-source.sh. Multiple paths are allowed when one
+# generated NOTICE label covers object code from more than one project. A
+# manifest is retained as provenance but never substitutes for source bytes.
+#
+# Every GPL, LGPL, and GPL-CPE entry in
+# manifests/redistributed-copyleft-ferrari.txt must appear here; the archive
+# script refuses to run if one is unmapped, so a base-image bump cannot quietly
+# introduce a component with no source to convey.
+
+ANGLE_v_1.0	external/angle
+Android	external/libexif
+Android Neural Networks API	packages/modules/NeuralNetworks,external/eigen
+Android Neural Networks API Runtime	packages/modules/NeuralNetworks,external/eigen
+dnsmasq	external/dnsmasq
+e2fsprogs	external/e2fsprogs
+eigen	external/eigen
+elfutils_v_elfutils-0.183	external/elfutils
+erofs-utils_v_1.4	external/erofs-utils
+exfatprogs	external/exfatprogs
+external_zxing_core_license	external/zxing
+f2fs-tools_v1.14.0	external/f2fs-tools
+fec_v_3.0.1	external/fec
+flac_v_bfd4f13f3eb1f4d4f9f723e343f63eceedb267ba	external/flac
+gptfdisk_v_d292ff36a3b350115835c62462911c3d8721704f	external/gptfdisk
+iproute2	external/iproute2
+iptables_v1.8.7	external/iptables
+kotlinc_v1.7.20	external/kotlinc
+libbpf_v_9fab7c81ecd462ce6aa1eabd24b230f0fc6a14c7	external/libbpf
+libcap_v_libcap-2.48	external/libcap
+libexif	external/libexif
+libnl_v_libnl3_5_0	external/libnl
+liburing_v_2.0	external/liburing
+platform_tools_version	development
+selinux	external/selinux
+zstd_v1.5.1	external/zstd
+
+# GPL with the Classpath Exception. These names are Soong NOTICE-module labels;
+# several labels describe the same ART/libcore output, so their project paths
+# intentionally repeat and are deduplicated by the archive builder.
+android_arm64_armv8-a	art,libcore
+android_common	art,libcore
+android_common_apex31	art,libcore
+art/1	art
+art/current/sdk	art
+art/openjdkjvmti	art
+art_license	art,libcore
+core-luni-resources	libcore
+core-ojluni-resources	libcore
+core_lambda_stubs_defaults	libcore
+core_libart_api_files	libcore
+core_libart_java_files	libcore
+core_oj_api_files	libcore
+core_oj_java_files	libcore
+external/oj-libjdwp_v_jdk8u144-b01	external/oj-libjdwp
+hidden_api_surface_annotation_files	libcore
+known-oj-tags	libcore
+libcore_java_defaults	libcore
+non_openjdk_java_files	libcore
+non_openjdk_javadoc_dalvik_files	libcore
+non_openjdk_javadoc_files	libcore
+non_openjdk_javadoc_json_files	libcore
+non_openjdk_javadoc_libart_files	libcore
+non_openjdk_javadoc_luni_files	libcore
+non_openjdk_javadoc_xml_files	libcore
+ojluni-annotated-mmodule-stubs	libcore
+ojluni-annotated-sdk-stubs	libcore
+openjdk_generated_annotation_stub_files	libcore
+openjdk_internal_files	libcore
+openjdk_java_files	libcore
+openjdk_javadoc_files	libcore
+openjdk_lambda_duplicate_stub_files	libcore
+openjdk_lambda_stub_files	libcore
+openjdk_mmodule_extra_files	libcore
+sdk	art,libcore
+system_bpfprogs_license	system/bpf
+visible_api_surface_annotation_files	libcore

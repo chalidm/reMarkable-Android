@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Compact windows keep accessible controls on two rows. Expanded windows
+     override these dimensions with the established Paper Pro toolbar sizes. -->
+<resources>
+    <dimen name="toolbar_height">62dp</dimen>
+    <dimen name="toolbar_padding">6dp</dimen>
+    <!-- Separates the control groups so the row reads as four clusters
+         rather than one undifferentiated strip of buttons. -->
+    <dimen name="group_gap">16dp</dimen>
+    <dimen name="tool_button_padding">8dp</dimen>
+    <dimen name="tool_button_height">48dp</dimen>
+    <dimen name="tool_button_min_width">48dp</dimen>
+    <dimen name="tool_button_margin">3dp</dimen>
+    <dimen name="swatch_size">48dp</dimen>
+    <dimen name="page_label_width">56dp</dimen>
+    <dimen name="stats_width">132dp</dimen>
+</resources>

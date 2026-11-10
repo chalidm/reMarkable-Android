@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A nib on paper. Solid black on white, matching the launcher's treatment
+     of the rest of this port's own apps. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,4 L44,4 L44,44 L4,44 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M4,4 L44,4 L44,44 L4,44 Z M7,7 L7,41 L41,41 L41,7 Z" />
+    <!-- Pen body, from the upper right down to the nib at lower left. -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M32,10 L38,16 L21,33 L13,35 L15,27 Z" />
+    <!-- The paper gap that reads as a ferrule. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M29.5,13.5 L34.5,18.5 L32.5,20.5 L27.5,15.5 Z" />
+</vector>

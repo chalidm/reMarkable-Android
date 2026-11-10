@@ -1,0 +1,76 @@
+diff --git a/graphics/composer/2.1/utils/hwc2on1adapter/HWC2On1Adapter.cpp b/graphics/composer/2.1/utils/hwc2on1adapter/HWC2On1Adapter.cpp
+index 3702171..61bd198 100644
+--- a/graphics/composer/2.1/utils/hwc2on1adapter/HWC2On1Adapter.cpp
++++ b/graphics/composer/2.1/utils/hwc2on1adapter/HWC2On1Adapter.cpp
+@@ -522,6 +522,7 @@ HWC2On1Adapter::Display::Display(HWC2On1Adapter& device, HWC2::DisplayType type)
+     mPowerMode(PowerMode::Off),
+     mVsyncEnabled(Vsync::Invalid),
+     mClientTarget(),
++    mClientTargetDamage(),
+     mOutputBuffer(),
+     mHasColorTransform(false),
+     mLayers(),
+@@ -835,13 +836,20 @@ Error HWC2On1Adapter::Display::setActiveConfig(hwc2_config_t configId) {
+ }
+ 
+ Error HWC2On1Adapter::Display::setClientTarget(buffer_handle_t target,
+-        int32_t acquireFence, int32_t /*dataspace*/, hwc_region_t /*damage*/) {
++        int32_t acquireFence, int32_t /*dataspace*/, hwc_region_t damage) {
+     std::unique_lock<std::recursive_mutex> lock(mStateMutex);
+ 
+     ALOGV("[%" PRIu64 "] setClientTarget(%p, %d)", mId, target, acquireFence);
++    if (damage.numRects != 0 && damage.rects == nullptr) {
++        return Error::BadParameter;
++    }
+     mClientTarget.setBuffer(target);
+     mClientTarget.setFence(acquireFence);
+-    // dataspace and damage can't be used by HWC1, so ignore them
++    if (damage.numRects == 0) {
++        mClientTargetDamage.clear();
++    } else {
++        mClientTargetDamage.assign(damage.rects, damage.rects + damage.numRects);
++    }
+     return Error::None;
+ }
+ 
+@@ -1295,6 +1303,11 @@ Error HWC2On1Adapter::Display::set(hwc_display_contents_1& hwcContents) {
+     if (clientTargetLayer.compositionType == HWC_FRAMEBUFFER_TARGET) {
+         clientTargetLayer.handle = mClientTarget.getBuffer();
+         clientTargetLayer.acquireFenceFd = mClientTarget.getFence();
++        if (mDevice.getHwc1MinorVersion() >= 5) {
++            clientTargetLayer.surfaceDamage.numRects = mClientTargetDamage.size();
++            clientTargetLayer.surfaceDamage.rects = mClientTargetDamage.empty()
++                    ? nullptr : mClientTargetDamage.data();
++        }
+     } else {
+         ALOGE("[%" PRIu64 "] set: last HWC layer wasn't FRAMEBUFFER_TARGET",
+                 mId);
+@@ -2158,6 +2171,16 @@ void HWC2On1Adapter::Layer::applyCommonState(hwc_layer_1_t& hwc1Layer) {
+     for (size_t i = 0; i < mVisibleRegion.size(); i++) {
+         rects[i] = mVisibleRegion[i];
+     }
++
++    if (minorVersion >= 5) {
++        auto& hwc1SurfaceDamage = hwc1Layer.surfaceDamage;
++        hwc1SurfaceDamage.numRects = mSurfaceDamage.size();
++        rects = mDisplay.GetRects(hwc1SurfaceDamage.numRects);
++        hwc1SurfaceDamage.rects = rects;
++        for (size_t i = 0; i < mSurfaceDamage.size(); i++) {
++            rects[i] = mSurfaceDamage[i];
++        }
++    }
+ }
+ 
+ void HWC2On1Adapter::Layer::applySolidColorState(hwc_layer_1_t& hwc1Layer) {
+diff --git a/graphics/composer/2.1/utils/hwc2on1adapter/include/hwc2on1adapter/HWC2On1Adapter.h b/graphics/composer/2.1/utils/hwc2on1adapter/include/hwc2on1adapter/HWC2On1Adapter.h
+index da771dc..e18014c 100644
+--- a/graphics/composer/2.1/utils/hwc2on1adapter/include/hwc2on1adapter/HWC2On1Adapter.h
++++ b/graphics/composer/2.1/utils/hwc2on1adapter/include/hwc2on1adapter/HWC2On1Adapter.h
+@@ -436,6 +436,7 @@ private:
+ 
+             // Used to populate HWC1 HWC_FRAMEBUFFER_TARGET layer
+             FencedBuffer mClientTarget;
++            std::vector<hwc_rect_t> mClientTargetDamage;
+ 
+ 
+             FencedBuffer mOutputBuffer;

@@ -1,0 +1,23 @@
+cc_library_shared {
+    name: "gralloc.ferrari_gbm",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: ["gralloc_ferrari_gbm.c"],
+    header_libs: [
+        "libdrm_headers",
+        "libhardware_headers",
+    ],
+    shared_libs: [
+        "libcutils",
+        "libdl",
+        "libhardware",
+        "liblog",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"gralloc.ferrari_gbm\"",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    stl: "none",
+}

@@ -1,0 +1,13 @@
+// Margin Notes: a transparent, per-app scratch layer backed by InkPad's
+// versioned vector page format. It is privileged solely for the overlay,
+// foreground-task lookup, secure navbar state, and signed rm-inkd role.
+android_app {
+    name: "MarginNotes",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    static_libs: ["RemarkableInkEditor"],
+    certificate: "platform",
+    privileged: true,
+    platform_apis: true,
+}

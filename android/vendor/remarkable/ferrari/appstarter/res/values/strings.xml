@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="app_name">App installers</string>
+    <string name="install_fdroid">Install F-Droid</string>
+    <string name="install_einkbro">Install EinkBro</string>
+    <string name="fdroid_description">Discover and update free, open-source Android apps.</string>
+    <string name="einkbro_description">Browse the web with an open-source browser made for E Ink screens.</string>
+    <string name="no_bloat">Optional app • Download only if you want it</string>
+    <string name="licence_heading">Licence agreement</string>
+    <string name="fdroid_licence">F-Droid is free software under the GNU General Public License, version 3 or later. You may use, study, share and modify it under that licence. It is provided without warranty.</string>
+    <string name="einkbro_licence">EinkBro is free software under the GNU General Public License, version 3 or later. The open-source libraries it includes retain their own licences. It is provided without warranty.</string>
+    <string name="read_licence">Read full GPL v3 licence</string>
+    <string name="licence_title">GNU General Public License v3</string>
+    <string name="official_download">Official latest-version APK</string>
+    <string name="official_source">Official source and licence notices</string>
+    <string name="privacy_notice">Only this official source and its download hosting receive the request. No port telemetry is sent. The app is installed only after Android asks you to confirm. Keep this window open until the download finishes.</string>
+    <string name="agreement">I agree to the licence terms and want to download and install this app.</string>
+    <string name="download_install">Download &amp; install</string>
+    <string name="remove_shortcut">Remove shortcut permanently</string>
+    <string name="remove_title">Remove this install shortcut?</string>
+    <string name="remove_explanation">Only “Install %1$s” will be removed. This does not uninstall %1$s. The shortcut stays hidden after restarts and port updates while this Android user data is kept.</string>
+    <string name="remove">Remove shortcut</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+    <string name="cancel_download">Cancel download</string>
+    <string name="ready">Connect to Wi-Fi, review the licence, then choose Download &amp; install.</string>
+    <string name="already_installed">%1$s is already installed. You can download the latest official version to update it; your app data is kept.</string>
+    <string name="allow_installs">Allow installs from “App installers” on the next screen, then return here.</string>
+    <string name="permission_denied">Installation permission was not enabled. Nothing was downloaded. You can try again.</string>
+    <string name="connecting">Connecting to the official download…</string>
+    <string name="downloading">Downloading: %1$d MB of %2$d MB (%3$d%%)</string>
+    <string name="downloading_unknown">Downloading: %1$d MB</string>
+    <string name="verifying">Checking app identity and signing certificate…</string>
+    <string name="confirm_install">Download verified. Confirm installation in Android.</string>
+    <string name="success">%1$s installed. Its install shortcut has been removed.</string>
+    <string name="cancelled">Download cancelled. Temporary files are being cleaned up. You can try again.</string>
+    <string name="install_cancelled">Installation was cancelled or could not be completed. Nothing was removed. You can try again.</string>
+    <string name="download_failed">Download failed. Check Wi-Fi and try again. No app was installed.</string>
+    <string name="untrusted">The download does not match the official app, signing certificate or supported APK format. Installation was blocked.</string>
+    <string name="source_changed">The official source redirected to an unapproved address. Download stopped. Please check for a port update.</string>
+    <string name="too_large">The download exceeded the safe size limit or was incomplete. Installation was blocked.</string>
+    <string name="space_needed">Not enough free Android storage. Free at least %1$d MB and try again.</string>
+    <string name="busy">Another app download is finishing. Please wait a moment and try again.</string>
+    <string name="no_browser">No browser can open this link yet. Long-press the URL to copy it.</string>
+    <string name="remove_failed">The shortcut could not be removed. Please try again.</string>
+    <string name="removing">Saving your choice…</string>
+</resources>

@@ -1,0 +1,23 @@
+[Unit]
+Description=Paper Pro Android USB functionfs preparation
+# The functionfs mount must exist before the container's bind of it is taken:
+# the /dev binds are private-propagation, and system_server opens ep0 exactly
+# once at construction. Creating the (unlinked) ffs function and the mount has
+# zero effect on the wire, so this is safe on every boot.
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=rm-android-container.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Deliberately no sandbox options: every ProtectSystem/PrivateTmp-style
+# setting gives the unit a private mount namespace, and a functionfs mounted
+# there would be invisible to the host and the container alike.
+# The configfs mount can exist a little before stock has finished creating
+# g_ether. Wait for that exact gadget/UDC instead of letting a parent-directory
+# condition skip preparation permanently.
+ExecStart=/usr/sbin/rm-android-usbd --prepare --prepare-wait-ms 15000
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

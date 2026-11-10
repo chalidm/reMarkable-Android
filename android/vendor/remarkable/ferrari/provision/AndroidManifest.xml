@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Boot-time e-ink defaults live in their own package, independent of the
+     companion's package record in an existing data image.
+     Everything here is signature-protected and granted by the
+     platform certificate; no shared UID, no privileged flag, no UI. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.remarkable.eink.provision"
+    android:versionCode="41" android:versionName="5.5">
+    <!-- A private UID is subject to package visibility. Without these exact
+         queries a present print service looks absent to the trim policy. -->
+    <queries>
+        <package android:name="com.android.nfc" />
+        <package android:name="com.android.printspooler" />
+    </queries>
+    <permission android:name="com.remarkable.permission.HOST_CONTROL"
+        android:protectionLevel="signature" />
+    <permission android:name="com.remarkable.permission.HOST_EINK_CONTROL"
+        android:protectionLevel="signature" />
+    <permission android:name="com.remarkable.permission.HOST_POWER_CONTROL"
+        android:protectionLevel="signature" />
+    <permission android:name="com.remarkable.permission.HOST_DISPLAY_METRICS"
+        android:protectionLevel="signature" />
+    <permission android:name="com.remarkable.permission.HOST_INK_CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="android.permission.MANAGE_ROLE_HOLDERS" />
+    <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+    <!-- Reversibly disable unused resident base-image packages without
+         deleting their APKs or reducing the Android feature image. -->
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+    <!-- Keep ActivityManager's runtime override aligned with the product RRO;
+         this is narrower than killing processes and applies only to cached,
+         disposable app processes. -->
+    <uses-permission android:name="android.permission.SET_PROCESS_LIMIT" />
+    <!-- Record the "no lock screen" preference through LockPatternUtils, whose
+         setBoolean path enforces this permission. -->
+    <uses-permission android:name="android.permission.ACCESS_KEYGUARD_SECURE_STORAGE" />
+    <application android:label="E-Ink provisioning" android:allowBackup="false">
+        <receiver android:name=".BootCompletedReceiver" android:exported="true">
+            <!-- Fresh userdata cannot publish the readiness marker until this
+                 pass pins HOME and applies the no-animation defaults. Run at
+                 the head of BOOT_COMPLETED instead of behind dozens of base
+                 image receivers; the ordered broadcast used to add about 15
+                 seconds to an otherwise ready first boot on the Move. -->
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
