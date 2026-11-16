@@ -172,7 +172,15 @@ fi
 #  - a v1 soft limit ("reservation") has no v2 equivalent. runc would turn it
 #    into memory.low, a reclaim *protection* for almost the whole container
 #    that starves the host under pressure, so it is dropped;
-#  - per-cgroup swappiness does not exist on v2 and is dropped with it.
+#  - per-cgroup swappiness does not exist on v2 and is dropped with it;
+#  - Android's init creates a process group for every service it starts, as a
+#    directory in the v2 tree mounted at /sys/fs/cgroup. On the v1 layout it
+#    mounts that tree itself. On a unified host the tree is already there, so
+#    the read-only mount of the template leaves init unable to start a single
+#    service and Android shuts down within seconds. The mount is therefore
+#    writable, and a cgroup namespace confines it to the container's own
+#    delegated cgroup: Android neither sees nor can leave that subtree, and
+#    its limits stay with the host.
 # The hard memory cap, the memory+swap cap, CPU weight, PID limit and the exact
 # device allowlist are kept; runc translates those itself.
 cgroup_layout="${RM_OCI_CGROUP_LAYOUT:-auto}"
@@ -199,12 +207,32 @@ case "$cgroup_layout" in
             echo "OCI resource block does not match the reviewed template" >&2
             exit 1
         }
+        # Exactly one read-only cgroup mount and no cgroup namespace yet.
+        cgroup_mount="$(sed -n '/^      "destination": "\/sys\/fs\/cgroup",$/,/^      \]$/p' "$temporary")"
+        [[ "$(grep -Fxc '      "destination": "/sys/fs/cgroup",' "$temporary" || true)" == 1 &&
+           "$(grep -Fxc '      "type": "cgroup",' <<<"$cgroup_mount" || true)" == 1 &&
+           "$(grep -Fxc '        "relatime",' <<<"$cgroup_mount" || true)" == 1 &&
+           "$(grep -Fxc '        "ro"' <<<"$cgroup_mount" || true)" == 1 &&
+           "$(grep -Fxc '    "namespaces": [' "$temporary" || true)" == 1 &&
+           "$(grep -Ec '"type": "cgroup"[[:space:]]*\}?,?$' "$temporary" || true)" == 1 ]] || {
+            echo "OCI cgroup mount or namespace list does not match the reviewed template" >&2
+            exit 1
+        }
         sed -i -E \
             -e '/^        "reservation": [0-9]+,$/d' \
             -e '/^        "swappiness": [0-9]+$/d' \
             -e 's/^(        "swap": [0-9]+),$/\1/' \
             -e "s|^    \"resources\": \\{\$|    \"cgroupsPath\": \"$unified_cgroup_path\", \"resources\": {|" \
+            -e '/^      "destination": "\/sys\/fs\/cgroup",$/,/^      \]$/{ /^        "ro"$/d; s/^(        "relatime"),$/\1/; }' \
+            -e '/^    "namespaces": \[$/a\      { "type": "cgroup" },' \
             "$temporary"
+        cgroup_mount="$(sed -n '/^      "destination": "\/sys\/fs\/cgroup",$/,/^      \]$/p' "$temporary")"
+        if grep -Fq '"ro"' <<<"$cgroup_mount" ||
+                [[ "$(grep -Fxc '        "relatime"' <<<"$cgroup_mount" || true)" != 1 ||
+                   "$(grep -Fxc '      { "type": "cgroup" },' "$temporary" || true)" != 1 ]]; then
+            echo "OCI policy could not render the writable namespaced cgroup mount" >&2
+            exit 1
+        fi
         if [[ "$(grep -Fc "\"cgroupsPath\": \"$unified_cgroup_path\", \"resources\": {" "$temporary" || true)" != 1 ]] ||
                 grep -Eq '"(reservation|swappiness)"' "$temporary"; then
             echo "OCI policy could not render the unified cgroup contract" >&2

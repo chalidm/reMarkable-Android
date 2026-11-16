@@ -80,7 +80,14 @@ runs in hybrid mode and the container uses the cgroup v1 controllers.
   skips the v1 controller mounts, `rm-android-sessiond` confirms a freeze from
   `cgroup.events` and withdraws a freeze request that runc gave up on, and the
   guest's low-memory killer works without per-app memory cgroups and reads the
-  v2 memory and swap files. CPU priority is carried by service weights instead
+  v2 memory and swap files. Android's init creates a process group for every
+  service it starts, as a directory in the v2 tree mounted at `/sys/fs/cgroup`.
+  On a unified host that tree is the one runc mounts, so `oci-device-policy`
+  renders it writable and adds a cgroup namespace that confines it to the
+  container's own cgroup, and `runtime-prepare` sets the `nsdelegate` mount
+  option so the container cannot rewrite the limits of that cgroup. With the
+  read-only mount of the v1 layout, init cannot start a single service and
+  Android shuts down within seconds. CPU priority is carried by service weights instead
   of nice values. Every payload carries both code paths and decides from the
   running host, so the same scripts serve both bases. `docs/PERFORMANCE.md`
   lists where the v2 limits differ from v1.

@@ -100,7 +100,9 @@ PY
 
 # Host cgroup layouts. Stock up to 3.28 keeps the reviewed v1 resource block
 # byte for byte; a unified v2 host gets an explicit container cgroup inside the
-# delegated service cgroup and loses only the two v1-only memory knobs.
+# delegated service cgroup, loses only the two v1-only memory knobs, and gets
+# the cgroup tree writable but confined to that cgroup, because Android's init
+# cannot start a service without creating its process group there.
 render_layout() {
     local private="$1"
     shift
@@ -141,10 +143,39 @@ if unified["linux"].get("cgroupsPath") != "/system.slice/rm-android-container.se
     raise SystemExit("unified cgroup layout does not place the container in the delegated service cgroup")
 if unified["linux"]["resources"]["memory"] != {"limit": memory["limit"], "swap": memory["swap"]}:
     raise SystemExit("unified cgroup layout must keep exactly the hard memory and memory+swap caps")
+
+
+def cgroup_mounts(config):
+    return [mount for mount in config["mounts"] if mount["destination"] == "/sys/fs/cgroup"]
+
+
+def namespaces(config):
+    return [entry["type"] for entry in config["linux"]["namespaces"]]
+
+
+# The v1 layout keeps the read-only mount and no cgroup namespace: there
+# Android mounts the v2 tree itself.
+(legacy_mount,) = cgroup_mounts(legacy)
+if "ro" not in legacy_mount["options"] or "cgroup" in namespaces(legacy):
+    raise SystemExit("legacy cgroup layout must keep the read-only cgroup mount without a cgroup namespace")
+# On a unified host Android's init creates its process groups in the mounted
+# tree, so it must be writable, and only ever together with the namespace that
+# confines it to the container's own cgroup.
+(unified_mount,) = cgroup_mounts(unified)
+if "ro" in unified_mount["options"] or "rw" in unified_mount["options"]:
+    raise SystemExit("unified cgroup layout must mount the cgroup tree writable by dropping ro")
+if unified_mount["options"] != [option for option in legacy_mount["options"] if option != "ro"]:
+    raise SystemExit("unified cgroup layout changed more of the cgroup mount than its ro option")
+if namespaces(unified).count("cgroup") != 1:
+    raise SystemExit("unified cgroup layout must confine the writable cgroup tree with one cgroup namespace")
+if sorted(namespaces(unified)) != sorted(namespaces(legacy) + ["cgroup"]):
+    raise SystemExit("unified cgroup layout changed another namespace")
 # Nothing else may differ: same devices, CPU weight, PID limit, mounts, seccomp.
 expected = copy.deepcopy(legacy)
 expected["linux"]["cgroupsPath"] = unified["linux"]["cgroupsPath"]
 expected["linux"]["resources"]["memory"] = unified["linux"]["resources"]["memory"]
+expected["linux"]["namespaces"] = unified["linux"]["namespaces"]
+cgroup_mounts(expected)[0]["options"] = unified_mount["options"]
 if expected != unified:
     raise SystemExit("unified cgroup layout changed more than the cgroup contract")
 PY

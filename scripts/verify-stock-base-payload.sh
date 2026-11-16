@@ -165,6 +165,29 @@ done
 if member_has usr/lib/remarkable-android/oci/config.json '"cgroupsPath"'; then
     fail "the packaged OCI template must stay layout-neutral; the path is rendered on the tablet"
 fi
+# Android's init creates a process group for each service in the v2 cgroup tree.
+# On a unified host that tree is the mount the template declares read-only, so
+# the policy has to render it writable and confine it with a cgroup namespace;
+# a payload without both cannot start a single Android service there.
+for marker in "/^        \"ro\"\$/d" "{ \"type\": \"cgroup\" }," \
+        'could not render the writable namespaced cgroup mount'; do
+    grep -Fq -- "$marker" <<< "$oci_policy" ||
+        fail "oci-device-policy cannot give Android a writable, confined cgroup tree on a unified host: $marker"
+done
+# The writable tree is only acceptable behind a delegation boundary, which the
+# start-up script must establish and insist on.
+for marker in 'mount -o remount,nsdelegate /sys/fs/cgroup' \
+        'refusing to hand Android a writable cgroup tree'; do
+    grep -Fq -- "$marker" <<< "$runtime_prepare" ||
+        fail "runtime-prepare does not make the cgroup hierarchy a delegation boundary: $marker"
+done
+oci_template="$(member usr/lib/remarkable-android/oci/config.json)"
+[[ "$(grep -Fxc '      "destination": "/sys/fs/cgroup",' <<< "$oci_template" || true)" == 1 &&
+   "$(grep -Fxc '    "namespaces": [' <<< "$oci_template" || true)" == 1 ]] ||
+    fail "the packaged OCI template lacks the cgroup mount or namespace list the policy rewrites"
+if grep -Fq '{ "type": "cgroup" }' <<< "$oci_template"; then
+    fail "the packaged OCI template must stay layout-neutral; the cgroup namespace is rendered on the tablet"
+fi
 
 # The menu patch installed for the stock session is the one this base selects.
 member usr/lib/remarkable-android/stock-menu/exthome/qt-resource-rebuilder/remarkable-android-menu.qmd |

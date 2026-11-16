@@ -416,6 +416,21 @@ start() {
         if grep -qx '0::/system.slice/rm-android-container.service' /proc/self/cgroup; then
             echo "rm-android-container.service has no delegation subgroup; runc cannot enable controllers for the container" >&2
         fi
+        # Android gets its cgroup tree writable, confined by a cgroup namespace
+        # (oci-device-policy). Only the nsdelegate mount option turns that
+        # namespace into a delegation boundary: without it the container could
+        # rewrite the limits of its own cgroup, with it the kernel refuses.
+        # Stock mounts the hierarchy without the option, so set it here and
+        # fail closed if the kernel does not take it.
+        unified_cgroup_mount_has_nsdelegate() {
+            awk '$2 == "/sys/fs/cgroup" && $3 == "cgroup2" { options = $4 }
+                 END { exit options ~ /(^|,)nsdelegate(,|$)/ ? 0 : 1 }' /proc/mounts
+        }
+        unified_cgroup_mount_has_nsdelegate || mount -o remount,nsdelegate /sys/fs/cgroup || true
+        unified_cgroup_mount_has_nsdelegate || {
+            echo "The cgroup hierarchy cannot be made a delegation boundary (nsdelegate); refusing to hand Android a writable cgroup tree" >&2
+            exit 1
+        }
     else
     for controller in memory cpuset cpu pids freezer; do
         grep -qE "^${controller}[[:space:]]" /proc/cgroups || continue
