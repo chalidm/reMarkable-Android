@@ -82,6 +82,16 @@ Power hints and short host CPU boosts cover input, launch and frame bursts
 without fixing the CPU at its maximum frequency. High-rate spinner/animation
 frames are coalesced rather than queued for the panel.
 
+Android reports an app as not responding when input, a broadcast or a service
+start misses a fixed deadline (5, 10 and 20 seconds on a phone). Each tablet
+sets `ro.hw_timeout_multiplier` in its vendor properties, which scales those
+deadlines: 3 on the Paper Pro Move, which composes on two CPU cores without a
+GPU, and 2 on the Paper Pro (`RM_ANDROID_HW_TIMEOUT_MULTIPLIER` in
+`config/targets/`). On a Move first boot both cores stay saturated for more than
+a minute, and with the phone deadlines SystemUI was reported as not responding
+while it was still building its status bar. A real hang is still reported,
+only later.
+
 ## Memory policy
 
 The Android cgroup uses a high watermark of 1,476,395,008 bytes and a hard
@@ -113,9 +123,20 @@ whose systemd uses the unified cgroup v2 hierarchy:
   more than 512 MiB of swap while it is below its memory limit, as it could on
   v1. That is the conservative reading: it never leaves the host worse off
   than v1 did.
-- Two v1 controls have no safe v2 equivalent and are not set: the soft memory
-  reservation (as `memory.low` it would protect the container against the host
-  instead of merely hinting) and the per-cgroup swappiness.
+- The soft memory reservation has no safe v2 equivalent and is not set: as
+  `memory.low` it would protect the container against the host instead of
+  merely hinting.
+- v2 has no per-cgroup swappiness either, and stock sets the host-wide value to
+  0 at boot, because its encrypted disk swap partition is reserved for the
+  hibernation image. Left alone, that kept every Android page out of the
+  in-memory zram swap device. While Android runs, `runtime-prepare` therefore
+  applies the container's v1 swappiness (10, from the OCI template) to the
+  whole host, but only when a zram device ranks above every other swap device.
+  Android's 512 MiB swap allowance is smaller than the zram device, so Android
+  alone never reaches the disk partition. Stock's own value returns whenever
+  stock is in charge: when the container stops, for the length of a warm
+  switch to stock (`rm-android-sessiond`) and of a hibernation (the
+  `system-sleep` hook), through `runtime-prepare session-swap`.
 - Android 13 cannot mount the v1 memory controller there, so there are no
   per-app memory cgroups. The guest's low-memory killer switches that mode off
   and keeps registering processes; its container guard reads the cap as
@@ -132,7 +153,8 @@ whose systemd uses the unified cgroup v2 hierarchy:
   the host's ungrouped tasks. `scripts/verify-stock-base-payload.sh` refuses a
   unit that asks for priority through `Nice=` without that weight.
 
-This path is verified offline and has not yet been measured on a tablet.
+This path has been measured on a Paper Pro Move running stock 3.29.1.0. The
+Paper Pro has not yet run a unified-cgroup stock release.
 
 At container start, runtime preparation restores
 `vm.watermark_scale_factor=10`. Android's `extra_free_kbytes.sh` is replaced by

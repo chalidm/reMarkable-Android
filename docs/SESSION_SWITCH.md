@@ -50,7 +50,12 @@ Cold switching stops the Android container stack before Xochitl starts and
 starts it again on return. It has the smallest retained-memory footprint.
 
 Warm switching quiesces Android input/display activity, disarms USB and Wi-Fi,
-then freezes the container cgroup. The broker accepts a freeze only when the
+then freezes the container cgroup. Before the freeze it waits, for at most six
+seconds, until Android's broadcast queues are idle. ActivityManager times every
+broadcast against uptime, which keeps running while the guest is frozen, so a
+screen-off broadcast still pending at the freeze point used to be reported as
+not responding the moment the guest thawed. While the guest is frozen the host
+runs with stock's own swap policy (`PERFORMANCE.md`). The broker accepts a freeze only when the
 kernel confirms it: `freezer.state` on a cgroup v1 host, the `frozen` flag in
 `cgroup.events` on a unified cgroup v2 host. A freeze that fails or times out is
 always released again, on the unified layout if necessary by clearing the

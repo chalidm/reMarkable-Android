@@ -151,6 +151,74 @@ host_cgroups_unified() {
 unified_service_cgroup=/sys/fs/cgroup/system.slice/rm-android-container.service
 unified_container_cgroup="$unified_service_cgroup/rm-android"
 
+# Host swapping for the Android session on a unified host (see start()). The
+# value stock had before the first container start, put back by stop().
+stock_swappiness_record=/run/remarkable-android-stock-swappiness
+
+# The container's reviewed swappiness: the cgroup v1 memory value of the OCI
+# template, which oci-device-policy keeps on v1 and drops on v2.
+template_swappiness() {
+    sed -n 's/^        "swappiness": \([0-9][0-9]*\)$/\1/p' "$oci_policy_template"
+}
+
+# True when the highest-priority active swap device is an in-memory zram device.
+zram_swap_first() {
+    awk 'NR > 1 { if (!seen || $5 > best) { best = $5; first = $1; seen = 1 } }
+         END { exit (seen && first ~ /^\/dev\/zram[0-9]+$/) ? 0 : 1 }' /proc/swaps
+}
+
+apply_unified_swappiness() {
+    local wanted current stock
+    wanted="$(template_swappiness)"
+    if [[ ! "$wanted" =~ ^[0-9]+$ ]]; then
+        echo "The OCI template carries no single container swappiness; host swapping stays as stock set it" >&2
+        return 0
+    fi
+    if ! zram_swap_first; then
+        echo "No in-memory zram swap ranks first; host swapping stays as stock set it" >&2
+        return 0
+    fi
+    read -r current < /proc/sys/vm/swappiness || return 0
+    [[ -e "$stock_swappiness_record" ]] || printf '%s\n' "$current" > "$stock_swappiness_record"
+    if [[ "$current" != "$wanted" ]]; then
+        printf '%s\n' "$wanted" > /proc/sys/vm/swappiness || {
+            echo "Could not set host swappiness for the Android session" >&2
+            return 0
+        }
+    fi
+    read -r stock < "$stock_swappiness_record" || stock=unknown
+    echo "Android session swap: host swappiness $wanted (stock $stock), zram first"
+}
+
+# Put stock's own value back and keep the record for the next Android session.
+apply_stock_swappiness() {
+    local stock=
+    [[ -f "$stock_swappiness_record" ]] || return 0
+    read -r stock < "$stock_swappiness_record" || stock=
+    if [[ "$stock" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$stock" > /proc/sys/vm/swappiness || true
+    fi
+}
+
+restore_stock_swappiness() {
+    apply_stock_swappiness
+    rm -f -- "$stock_swappiness_record"
+}
+
+# The session broker calls this around a warm switch and the sleep hook around
+# hibernation: stock runs with stock's swap policy, Android with its own. Only
+# acts between start and stop of a unified-host container, which is when the
+# record of stock's value exists.
+session_swap() {
+    case "${1:-}" in
+        android)
+            [[ -f "$stock_swappiness_record" ]] && host_cgroups_unified || return 0
+            apply_unified_swappiness ;;
+        stock) apply_stock_swappiness ;;
+        *) echo "usage: runtime-prepare session-swap android|stock" >&2; return 2 ;;
+    esac
+}
+
 cgroup_controller_mounted() {
     local controller="$1"
     awk -v wanted="$controller" '
@@ -603,6 +671,24 @@ start() {
         printf '0\n' > /proc/sys/vm/page-cluster || true
     fi
 
+    # Swap for the Android session on a unified host. Stock switches host-global
+    # swapping off at boot (swapcryptor sets vm.swappiness=0: its encrypted swap
+    # partition exists for the hibernation image). On the cgroup v1 layout the
+    # container carries its own memory.swappiness from the OCI template, which
+    # overrides that for Android alone. cgroup v2 has no per-cgroup swappiness,
+    # so on a unified host the stock 0 kept every Android page out of zram:
+    # measured on 3.29.1.0, nothing was swapped while the container sat at 95%
+    # of its memory limit, and reclaim fell on code pages instead. Apply the
+    # template's container value host-wide while Android runs, and only while an
+    # in-memory zram device is the highest-priority swap, so the disk partition
+    # is used only once zram is full; the container's memory.swap.max still
+    # bounds what Android itself can swap (512 MiB, half the zram device).
+    # stop() puts the stock value back, and so do a warm switch to stock and
+    # hibernation for as long as they last (session-swap).
+    if host_cgroups_unified; then
+        apply_unified_swappiness
+    fi
+
     # Memory guard (docs/PERFORMANCE.md). Runs beside the
     # container as a transient unit so it always matches this
     # script: it reserves memory for the host and keeps user apps, not the
@@ -907,6 +993,7 @@ memguard() {
 
 stop() {
     systemctl stop rm-android-memguard.service 2>/dev/null || true
+    restore_stock_swappiness
     if [[ -x "$gpu_prepare" ]]; then
         RM_ANDROID_GPU_MODE="$RM_ANDROID_GPU_MODE" "$gpu_prepare" stop || true
     fi
@@ -935,5 +1022,6 @@ case "${1:-}" in
         "${1}" ;;
     memguard) memguard ;;
     memguard-status) memguard_status ;;
-    *) echo "usage: runtime-prepare start|stop|stage|memguard|memguard-status" >&2; exit 2 ;;
+    session-swap) session_swap "${2:-}" ;;
+    *) echo "usage: runtime-prepare start|stop|stage|memguard|memguard-status|session-swap android|stock" >&2; exit 2 ;;
 esac

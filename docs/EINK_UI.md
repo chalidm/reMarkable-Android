@@ -18,8 +18,11 @@ font sizes), with compact padding/type on narrow screens and a fixed checkbox /
 close footer. Icon rows are explanatory, not alternate action buttons.
 
 The host session broker publishes a read-only guest notice at
-`/dev/remarkable/android-session` only after the session is idle in Android and
-the physical Home-ready gate has completed. Its random generation changes on
+`/dev/remarkable/android-session` only after the session is idle in Android, the
+physical Home-ready gate has completed and the CPU has settled: one two-second
+window with at least half of the CPU time idle, or 90 seconds at most. The
+guide is a full-screen software render, and on a Move first boot it used to
+appear while Android's start-up work still saturated both cores. Its random generation changes on
 each real stock-to-Android transition, including a thawed container, and on a
 new host boot. Ordinary screen wakes and broker/app restarts retain the current
 generation. A directory observer plus the existing five-second heartbeat cover

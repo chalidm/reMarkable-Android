@@ -3597,6 +3597,8 @@ grep -q '^ro.surface_flinger.set_touch_timer_ms=500$' <<< "$overlay_vendor_prope
 grep -q '^ro.surface_flinger.set_idle_timer_ms=500$' <<< "$overlay_vendor_properties"
 grep -q '^persist.sys.autorotation=0$' <<< "$overlay_vendor_properties"
 grep -q '^ro.config.low_ram=true$' <<< "$overlay_vendor_properties"
+grep -q "^ro.hw_timeout_multiplier=$RM_ANDROID_HW_TIMEOUT_MULTIPLIER$" \
+    <<< "$overlay_vendor_properties"
 grep -q '^dalvik.vm.heapgrowthlimit=192m$' <<< "$overlay_vendor_properties"
 grep -q '^dalvik.vm.dex2oat64.enabled=true$' <<< "$overlay_vendor_properties"
 grep -q '^ro.lmk.cgroup_memsw_kill_percentage=90$' <<< "$overlay_vendor_properties"

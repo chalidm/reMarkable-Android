@@ -631,6 +631,18 @@ for key in "${!perf_heap[@]}"; do
 done
 printf '# %s performance profile\n%s\n' "$RM_DEVICE_MARKETING_NAME" \
   'ro.config.low_ram=true' >> "$stage/vendor/build.prop"
+# ActivityManager and InputDispatcher multiply their "not responding" deadlines
+# by this value (config/targets/<target>.env explains each choice).
+[[ "$RM_ANDROID_HW_TIMEOUT_MULTIPLIER" =~ ^([1-9]|10)$ ]] || {
+  echo 'Unsupported hardware timeout multiplier in the target configuration.' >&2
+  exit 1
+}
+if grep -q '^ro.hw_timeout_multiplier=' "$stage/vendor/build.prop"; then
+  echo 'Pinned runtime already defines ro.hw_timeout_multiplier; review before overriding it.' >&2
+  exit 1
+fi
+printf 'ro.hw_timeout_multiplier=%s\n' "$RM_ANDROID_HW_TIMEOUT_MULTIPLIER" \
+  >> "$stage/vendor/build.prop"
 if (( append_dex2oat_property )); then
   printf '%s\n' 'dalvik.vm.dex2oat64.enabled=true' >> "$stage/vendor/build.prop"
 fi

@@ -98,8 +98,21 @@ def properties(data: bytes) -> dict[str, str]:
     return result
 
 
-def required_properties(target: str) -> dict[str, str]:
-    return {**PROPERTIES, "ro.product.model": MODELS[target]}
+def target_setting(root: pathlib.Path, target: str, key: str) -> str:
+    values = [line.partition("=")[2].strip().strip("'\"")
+              for line in (root / f"config/targets/{target}.env").read_text().splitlines()
+              if line.partition("=")[0] == key]
+    if len(values) != 1 or not values[0]:
+        raise ValueError(f"target configuration must define {key} once")
+    return values[0]
+
+
+def required_properties(root: pathlib.Path, target: str) -> dict[str, str]:
+    multiplier = target_setting(root, target, "RM_ANDROID_HW_TIMEOUT_MULTIPLIER")
+    if not multiplier.isdigit() or not 1 <= int(multiplier) <= 10:
+        raise ValueError("unsupported hardware timeout multiplier")
+    return {**PROPERTIES, "ro.product.model": MODELS[target],
+            "ro.hw_timeout_multiplier": multiplier}
 
 
 def source_bytes(root: pathlib.Path, target: str) -> dict[str, bytes]:
@@ -129,7 +142,7 @@ def prepare(root: pathlib.Path, target: str, source: pathlib.Path, output: pathl
             raise ValueError("target-files belongs to another tablet")
         if vendor_properties.get("ro.product.vendor.model") != MODELS[target]:
             raise ValueError("target-files has the wrong product identity")
-        expected = required_properties(target)
+        expected = required_properties(root, target)
         # Build identity, release tags, geometry and the selected renderer stay
         # untouched. Only the previously overlay-only defaults are added.
         lines = [line for line in original.read("VENDOR/build.prop").decode().splitlines()
@@ -234,7 +247,7 @@ def check_runtime(root: pathlib.Path, target: str, image: pathlib.Path) -> None:
         if read(name) != expected:
             raise ValueError(f"signed runtime has stale integration file: {runtime_path(name)}")
     current = properties(read("VENDOR/build.prop"))
-    if any(current.get(key) != value for key, value in required_properties(target).items()):
+    if any(current.get(key) != value for key, value in required_properties(root, target).items()):
         raise ValueError("signed runtime omits established runtime properties")
     if target == "ferrari":
         for destination, built in MESA_FILES.items():

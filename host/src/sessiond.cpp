@@ -63,6 +63,8 @@ struct Options {
     std::string power_device{"/dev/input/event0"};
     std::string runc{"/usr/bin/runc"};
     std::string container{"rm-android"};
+    // Owns the host swap policy of the Android session (session-swap).
+    std::string runtime_prepare{"/usr/lib/remarkable-android/runtime-prepare"};
     std::string phy{"mwiphy0"};
     std::string backlight{"/sys/class/backlight/rm_frontlight"};
     std::string usb_control_socket{"/run/remarkable-android-guest/usb-control.sock"};
@@ -152,6 +154,9 @@ bool parse(int argc, char** argv, Options& options) {
         else if (argument == "--power") { if (!value(options.power_device)) return false; }
         else if (argument == "--runc") { if (!value(options.runc)) return false; }
         else if (argument == "--container") { if (!value(options.container)) return false; }
+        else if (argument == "--runtime-prepare") {
+            if (!value(options.runtime_prepare)) return false;
+        }
         else if (argument == "--phy") { if (!value(options.phy)) return false; }
         else if (argument == "--backlight") { if (!value(options.backlight)) return false; }
         else if (argument == "--usb-control-socket") {
@@ -896,6 +901,7 @@ struct Broker {
     std::string guest_notice;
     bool guest_notice_loaded{false};
     bool guest_notice_error{false};
+    session::GuestSettleGate guest_settle;
     std::uint64_t android_start_queued_ns{};
     // When the guest was frozen, so the return can decide whether the freeze
     // outlived the configured ceiling. Zero means "not frozen by us".
@@ -1691,6 +1697,17 @@ struct Broker {
         return released;
     }
 
+    // Host swapping follows the session in the foreground (runtime-prepare
+    // session-swap). Best effort: a failure leaves the previous policy, which
+    // both sessions survive, and must never fail a switch.
+    void set_session_swap(const char* session_name) const {
+        const auto result = run_command(
+            {options.runtime_prepare, "session-swap", session_name}, 5000);
+        if (result.status != 0)
+            std::cerr << "sessiond: could not apply the " << session_name
+                      << " swap policy\n";
+    }
+
     // The state file doubles as the session's presence marker for the sleep
     // hook, androidd's session.status and the lab return timer: any state
     // other than a healthy Android session keeps the test-return inhibited.
@@ -1700,9 +1717,25 @@ struct Broker {
             guest_notice = read_first_line(path);
             guest_notice_loaded = true;
         }
-        const bool ready = machine.idle() &&
+        const bool android_ready = machine.idle() &&
             machine.state() == session::State::android_active &&
             ::access(inhibit_path("ui-ready").c_str(), F_OK) == 0;
+        bool ready = android_ready;
+        if (!android_ready) {
+            guest_settle.reset();
+        } else if (!session::active_guest_session_notice(guest_notice)) {
+            // Only a new session waits; a broker restart keeps the current one.
+            const std::uint64_t now_ms = monotonic_ns() / 1'000'000ULL;
+            const std::uint64_t waited_ms = guest_settle.waited_ms(now_ms);
+            ready = guest_settle.settled(
+                session::parse_cpu_sample(read_first_line("/proc/stat")), now_ms);
+            if (ready)
+                std::cerr << "sessiond: guest session published after "
+                          << waited_ms << " ms "
+                          << (guest_settle.settled_by_idle()
+                                  ? "(CPU settled)\n"
+                                  : "(settle wait ended without an idle window)\n");
+        }
         const auto next = session::guest_session_notice(ready, guest_notice,
             ready && !session::active_guest_session_notice(guest_notice)
                 ? read_first_line("/proc/sys/kernel/random/uuid") : "");
@@ -2138,6 +2171,19 @@ struct Broker {
                 // Let SurfaceFlinger settle so the freeze point is not in the
                 // middle of a present.
                 sleep_ms(400);
+                // The screen-off above reaches SystemUI and the apps as a
+                // SCREEN_OFF broadcast. ActivityManager times every delivery
+                // against uptime, which keeps running while the guest is
+                // frozen, so a delivery still pending at the freeze point is
+                // reported as "not responding" the moment the guest thaws,
+                // with the whole stock session counted as its delay. Let the
+                // broadcast queues drain before freezing. Bounded inside the
+                // guest too, so a queue that cannot drain (a busy first boot)
+                // costs these seconds and leaves no process behind.
+                run_command({options.runc, "exec", options.container,
+                             "/system/bin/toybox", "timeout", "-k", "1", "6",
+                             "/system/bin/cmd", "activity", "wait-for-broadcast-idle"},
+                            8000);
                 ::sync();
                 return true;
             }
@@ -2168,6 +2214,8 @@ struct Broker {
                 }
                 frozen_since_ns = monotonic_ns();
                 std::cerr << "sessiond: guest frozen (" << probe.path << ")\n";
+                // The stock session runs with stock's own swap policy.
+                set_session_swap("stock");
                 return true;
             }
             case Action::thaw_guest: {
@@ -2190,6 +2238,7 @@ struct Broker {
                                            : (monotonic_ns() - frozen_since_ns) / 1'000'000ULL;
                 frozen_since_ns = 0;
                 std::cerr << "sessiond: guest thawed after " << frozen_ms << " ms frozen\n";
+                set_session_swap("android");
                 return true;
             }
             case Action::move_phy_to_host: {
@@ -2472,6 +2521,7 @@ int main(int argc, char** argv) {
     if (!parse(argc, argv, options)) {
         std::cerr << "usage: rm-android-sessiond [--request-file PATH] [--state-file PATH]"
                      " [--flag-file PATH] [--power DEV] [--runc PATH] [--container NAME]"
+                     " [--runtime-prepare PATH]"
                      " [--usb-control-socket PATH] [--usb-restore-marker PATH]"
                      " [--xovi-preference PATH] [--xovi-library PATH]"
                      " [--xovi-service-root PATH] [--xovi-dropin PATH] [--xovi-guard PATH]"
