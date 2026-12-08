@@ -35,6 +35,11 @@ class ReleaseTargetFilesTest(unittest.TestCase):
             "system/bin/extra_free_kbytes.sh\n"
             "system/system_ext/priv-app/SystemUI/\n"
         )
+        self.multipliers = {"ferrari": "2", "chiappa": "3"}
+        for target, multiplier in self.multipliers.items():
+            path = self.root / f"config/targets/{target}.env"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"RM_TARGET={target}\nRM_ANDROID_HW_TIMEOUT_MULTIPLIER={multiplier}\n")
 
     def make_input(self, target="ferrari", *, gpu=None):
         path = self.root / "input.zip"
@@ -86,6 +91,7 @@ class ReleaseTargetFilesTest(unittest.TestCase):
             self.assertIn(b"vendor/etc/wifi 0 0 755", archive.read("META/vendor_filesystem_config.txt"))
             self.assertIn(b"ro.build.fingerprint=unique-test-build", archive.read("VENDOR/build.prop"))
             self.assertEqual(LAYOUT.properties(archive.read("VENDOR/build.prop"))["ro.lmk.cgroup_memsw_kill_percentage"], "90")
+            self.assertEqual(LAYOUT.properties(archive.read("VENDOR/build.prop"))["ro.hw_timeout_multiplier"], "2")
 
     def test_move_does_not_gain_any_gpu_replacement(self):
         source = self.make_input("chiappa")
@@ -94,12 +100,31 @@ class ReleaseTargetFilesTest(unittest.TestCase):
         with zipfile.ZipFile(output) as archive:
             self.assertFalse(any("_mesa" in name for name in archive.namelist()))
             self.assertEqual(archive.read("SYSTEM/product/media/bootanimation.zip"), b"chiappa")
+            self.assertEqual(LAYOUT.properties(archive.read("VENDOR/build.prop"))["ro.hw_timeout_multiplier"], "3")
 
     def test_wrong_target_and_move_gpu_contamination_fail_closed(self):
         source = self.make_input("chiappa", gpu=True)
         for target in ("ferrari", "chiappa"):
             with self.subTest(target=target), self.assertRaises(ValueError):
                 LAYOUT.prepare(self.root, target, source, self.root / "prepared.zip")
+
+    def test_missing_or_unsupported_timeout_multiplier_fails_closed(self):
+        source = self.make_input()
+        output = self.root / "prepared.zip"
+        settings = self.root / "config/targets/ferrari.env"
+        for text in ("RM_TARGET=ferrari\n", "RM_ANDROID_HW_TIMEOUT_MULTIPLIER=0\n",
+                     "RM_ANDROID_HW_TIMEOUT_MULTIPLIER=11\n", "RM_ANDROID_HW_TIMEOUT_MULTIPLIER=fast\n",
+                     "RM_ANDROID_HW_TIMEOUT_MULTIPLIER=2\nRM_ANDROID_HW_TIMEOUT_MULTIPLIER=3\n"):
+            settings.write_text(text)
+            with self.subTest(settings=text), self.assertRaises(ValueError):
+                LAYOUT.prepare(self.root, "ferrari", source, output)
+            self.assertFalse(output.exists())
+
+    def test_both_tablets_configure_a_supported_timeout_multiplier(self):
+        for target in LAYOUT.MODELS:
+            with self.subTest(target=target):
+                multiplier = LAYOUT.required_properties(ROOT, target)["ro.hw_timeout_multiplier"]
+                self.assertTrue(1 <= int(multiplier) <= 10)
 
     def test_duplicate_properties_and_unsafe_prune_paths_are_rejected(self):
         with self.assertRaises(ValueError):
